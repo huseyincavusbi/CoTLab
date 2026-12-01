@@ -354,6 +354,39 @@ def test_confidence_mediation_output_truncates_without_resume(tmp_path: Path) ->
     assert second == first
 
 
+def test_confidence_mediation_resumes_without_duplicates(tmp_path: Path) -> None:
+    samples = [
+        {"id": i, "question": f"Question {i}?", "options": ["a", "b", "c", "d"], "answer": 0}
+        for i in range(8)
+    ]
+    backend = _ToyBackend()
+    output_path = tmp_path / "rows.jsonl"
+    experiment = ConfidenceMediationExperiment(
+        vector_samples=samples[:4],
+        samples=samples[4:],
+        increaser=(0, 0),
+        decreaser=(1, 0),
+        alphas=[0.5],
+        controls=[],
+        confidence_layer=0,
+        n_high=2,
+        n_low=2,
+        max_option_share=1.0,
+        require_correct=False,
+        output_path=str(output_path),
+        resume=True,
+        seed=0,
+    )
+
+    experiment.run(backend)
+    first = output_path.read_text().count("\n")
+    experiment.run(backend)
+    second = output_path.read_text().count("\n")
+
+    assert first > 0
+    assert second == first
+
+
 def test_confidence_mediation_rejects_vector_eval_overlap() -> None:
     samples = [{"id": "same", "question": "Q?", "options": ["a", "b", "c", "d"], "answer": 0}]
     experiment = ConfidenceMediationExperiment(
