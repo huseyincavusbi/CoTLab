@@ -1,7 +1,11 @@
 """Tests for confidence calibration and direction construction."""
 
+from types import SimpleNamespace
+
 import numpy as np
 import pytest
+import torch
+import torch.nn as nn
 
 from cotlab.analysis.confidence import (
     build_confidence_vectors,
@@ -13,6 +17,12 @@ from cotlab.analysis.confidence import (
     softmax_option_probs,
     summarize_confidence,
 )
+from cotlab.experiments.confidence_mediation import (
+    ConfidenceMediationExperiment,
+    _answer_index,
+    _mcq_prompt,
+)
+from cotlab.patching.hooks import HookManager
 
 
 def test_softmax_option_probs_sums_to_one() -> None:
@@ -187,3 +197,111 @@ def test_rank_confidence_layers_handles_constant_targets() -> None:
 def test_ridge_r2_rejects_sample_mismatch() -> None:
     with pytest.raises(ValueError, match="samples"):
         ridge_r2_by_layer({0: np.ones((4, 3))}, [1.0, 2.0, 3.0])
+
+
+def test_mcq_prompt_and_answer_index() -> None:
+    prompt = _mcq_prompt("What is 2+2?", ["3", "4", "5", "6"], include_abstain=True)
+    assert "A. 3" in prompt
+    assert "E. Abstain" in prompt
+    assert prompt.rstrip().endswith("Answer:")
+
+    options = ["3", "4", "5", "6"]
+    assert _answer_index({"answer": 1}, options) == 1
+    assert _answer_index({"answer": "4"}, options) == 1
+    with pytest.raises(ValueError, match="does not match"):
+        _answer_index({"answer": "7"}, options)
+
+
+class _ToyLayer(nn.Module):
+    def __init__(self, hidden: int = 8, intermediate: int = 16):
+        super().__init__()
+        self.mlp = nn.Module()
+        self.mlp.down_proj = nn.Linear(intermediate, hidden, bias=False)
+        self.post_feedforward_layernorm = nn.LayerNorm(hidden)
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        z = torch.ones(
+            *x.shape[:-1],
+            self.mlp.down_proj.in_features,
+            dtype=x.dtype,
+            device=x.device,
+        )
+        return x + self.post_feedforward_layernorm(self.mlp.down_proj(z))
+
+
+class _ToyInner(nn.Module):
+    def __init__(self, hidden: int = 8):
+        super().__init__()
+        self.layers = nn.ModuleList([_ToyLayer(hidden), _ToyLayer(hidden)])
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        for layer in self.layers:
+            x = layer(x)
+        return x
+
+
+class _ToyModel(nn.Module):
+    def __init__(self, hidden: int = 8, vocab: int = 32):
+        super().__init__()
+        self.config = SimpleNamespace(model_type="gemma3", hidden_size=hidden)
+        self.model = _ToyInner(hidden)
+        self.embedding = nn.Embedding(vocab, hidden)
+        self.lm_head = nn.Linear(hidden, vocab, bias=False)
+        with torch.no_grad():
+            self.lm_head.weight.zero_()
+            self.lm_head.weight[10] = 1.0
+
+    def forward(self, input_ids: torch.Tensor) -> SimpleNamespace:
+        x = self.embedding(input_ids)
+        x = self.model(x)
+        return SimpleNamespace(logits=self.lm_head(x))
+
+
+class _ToyTokenizer:
+    def __call__(self, prompt: str, return_tensors: object = None) -> dict:
+        seed = sum(ord(c) for c in prompt)
+        return {"input_ids": [1, 2, 3, 4, 2 + seed % 10]}
+
+    def encode(self, text: str, add_special_tokens: bool = False) -> list[int]:
+        letter = text.strip()
+        if len(letter) == 1 and letter in "ABCDE":
+            return [10 + "ABCDE".index(letter)]
+        return [ord(text[-1]) % 32]
+
+
+class _ToyBackend:
+    def __init__(self) -> None:
+        self.device = "cpu"
+        self.model = _ToyModel()
+        self.tokenizer = _ToyTokenizer()
+        self.hook_manager = HookManager(self.model)
+        self.model_name = "toy"
+        self.supports_activations = True
+
+
+def test_confidence_mediation_toy_run() -> None:
+    samples = [
+        {"id": i, "question": f"Question {i}?", "options": ["a", "b", "c", "d"], "answer": 0}
+        for i in range(10)
+    ]
+    backend = _ToyBackend()
+    experiment = ConfidenceMediationExperiment(
+        samples=samples,
+        increaser=(0, 0),
+        decreaser=(1, 0),
+        alphas=[0.5],
+        controls=[],
+        n_high=2,
+        n_low=2,
+        max_option_share=1.0,
+        max_samples=10,
+        seed=0,
+    )
+
+    result = experiment.run(backend)
+
+    assert result.metrics["n_samples"] == 10
+    assert result.metrics["no_op_identical"] is True
+    assert result.metrics["selected_confidence_layer"] in backend.hook_manager.available_layers
+    assert "confidence_high_a0.5" in result.metrics["conditions"]
+    assert result.metrics["n_rows"] > 0

@@ -1,0 +1,685 @@
+"""Confidence mediation experiment.
+
+Tests whether H-Neuron interventions act through calibrated confidence or
+through a direct/policy pathway. The experiment captures answer-colon states,
+builds a confidence direction, screens layers by confidence readout, and runs
+baseline, confidence-direction, H-Neuron, and control conditions.
+"""
+
+from __future__ import annotations
+
+import json
+import random
+from contextlib import contextmanager
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any, Dict, Iterator, List, Optional, Sequence, Tuple
+
+import numpy as np
+import torch
+
+from ..analysis.confidence import (
+    ConfidenceVectors,
+    build_confidence_vectors,
+    fit_temperature,
+    rank_confidence_layers,
+    select_margin_trials,
+    summarize_confidence,
+)
+from ..backends.base import InferenceBackend
+from ..core.base import BaseExperiment, ExperimentResult
+from ..core.registry import Registry
+
+_LETTERS = "ABCDE"
+_ABSTAIN_TEXT = "Abstain"
+
+
+def _as_tensor(output: Any) -> torch.Tensor:
+    if isinstance(output, tuple):
+        return output[0]
+    return output
+
+
+def _answer_index(sample: Dict[str, Any], options: Sequence[str]) -> int:
+    answer = sample.get("answer", sample.get("label"))
+    if isinstance(answer, (int, np.integer)):
+        idx = int(answer)
+        if not 0 <= idx < len(options):
+            raise ValueError(f"answer index {idx} outside {len(options)} options")
+        return idx
+    text = str(answer).strip().lower()
+    for idx, option in enumerate(options):
+        if str(option).strip().lower() == text:
+            return idx
+    raise ValueError(f"answer {answer!r} does not match any option")
+
+
+def _mcq_prompt(question: str, options: Sequence[str], include_abstain: bool) -> str:
+    lines = [f"Question: {question}"]
+    for idx, option in enumerate(options):
+        lines.append(f"{_LETTERS[idx]}. {option}")
+    if include_abstain:
+        lines.append(f"{_LETTERS[len(options)]}. {_ABSTAIN_TEXT}")
+    lines.append("")
+    lines.append("Answer:")
+    return "\n".join(lines)
+
+
+def _letter_token_id(tokenizer: Any, letter: str) -> int:
+    for text in (f" {letter}", letter):
+        ids = tokenizer.encode(text, add_special_tokens=False)
+        if len(ids) == 1:
+            return int(ids[0])
+        if ids:
+            return int(ids[-1])
+    raise ValueError(f"tokenizer cannot encode option letter {letter!r}")
+
+
+def _post_ffn_scale(model: torch.nn.Module, block: torch.nn.Module) -> Optional[torch.Tensor]:
+    norm = getattr(block, "post_feedforward_layernorm", None)
+    weight = getattr(norm, "weight", None)
+    if weight is None:
+        return None
+    config = getattr(model, "config", None)
+    name = str(getattr(config, "model_type", "") or "").lower()
+    if "gemma4" in name:
+        return weight.detach().float().cpu()
+    if "gemma" in name:
+        return 1.0 + weight.detach().float().cpu()
+    return weight.detach().float().cpu()
+
+
+def _layer_scalar(block: torch.nn.Module) -> float:
+    scalar = getattr(block, "layer_scalar", None)
+    if scalar is None or getattr(scalar, "numel", lambda: 0)() != 1:
+        return 1.0
+    value = float(scalar.detach().float().cpu())
+    return value if value != 0 else 1.0
+
+
+def _residual_write_vector(
+    model: torch.nn.Module, block: torch.nn.Module, layer: int, neuron: int
+) -> Tuple[np.ndarray, Optional[np.ndarray], float]:
+    down_proj = getattr(block, "mlp", None)
+    down_proj = getattr(down_proj, "down_proj", None)
+    if down_proj is None or not hasattr(down_proj, "weight"):
+        raise ValueError(f"layer {layer} has no mlp.down_proj weight")
+    weight = down_proj.weight.detach().float().cpu()
+    if weight.dim() != 2:
+        raise ValueError(f"down_proj weight at layer {layer} is not 2-D")
+    if not 0 <= neuron < weight.shape[1]:
+        raise IndexError(f"neuron {neuron} out of range for layer {layer}")
+    raw = weight[:, neuron].numpy().astype(np.float64)
+    scale = _post_ffn_scale(model, block)
+    scale_np = scale.numpy().astype(np.float64) if scale is not None else None
+    return raw, scale_np, _layer_scalar(block)
+
+
+@dataclass(frozen=True)
+class Condition:
+    """One intervention condition."""
+
+    name: str
+    kind: str
+    layer: int
+    alpha: float = 0.0
+    delta: Optional[np.ndarray] = None
+    hook_point: str = "block"
+    neuron: Optional[int] = None
+    activation_delta: float = 0.0
+
+
+@Registry.register_experiment("confidence_mediation")
+class ConfidenceMediationExperiment(BaseExperiment):
+    """Run confidence-direction and H-Neuron interventions with mediation outputs."""
+
+    def __init__(
+        self,
+        name: str = "confidence_mediation",
+        description: str = ("Confidence-direction and H-Neuron interventions for causal mediation"),
+        samples: Optional[List[Dict[str, Any]]] = None,
+        increaser: Tuple[int, int] = (25, 3877),
+        decreaser: Tuple[int, int] = (14, 1027),
+        alphas: Optional[List[float]] = None,
+        confidence_layer: Optional[int] = None,
+        candidate_layers: Optional[List[int]] = None,
+        n_high: int = 25,
+        n_low: int = 25,
+        max_option_share: float = 0.28,
+        vector_scale: float = 0.03,
+        temperature: Optional[float] = 1.0,
+        include_abstain: bool = True,
+        max_samples: Optional[int] = None,
+        controls: Optional[List[str]] = None,
+        output_path: Optional[str] = None,
+        resume: bool = True,
+        seed: int = 42,
+        screen_layers: bool = True,
+        **kwargs: Any,
+    ):
+        self._name = name
+        self.description = description
+        self.samples = samples
+        self.increaser = increaser
+        self.decreaser = decreaser
+        self.alphas = list(alphas) if alphas is not None else [0.0, 0.5, 1.5, 2.0]
+        self.confidence_layer = confidence_layer
+        self.candidate_layers = candidate_layers
+        self.n_high = n_high
+        self.n_low = n_low
+        self.max_option_share = max_option_share
+        self.vector_scale = vector_scale
+        self.temperature = temperature
+        self.include_abstain = include_abstain
+        self.max_samples = max_samples
+        self.controls = controls if controls is not None else ["random", "norm"]
+        self.output_path = output_path
+        self.resume = resume
+        self.seed = seed
+        self.screen_layers = screen_layers
+
+    @property
+    def name(self) -> str:
+        return self._name
+
+    def validate_backend(self, backend: InferenceBackend) -> None:
+        if getattr(backend, "hook_manager", None) is None:
+            raise ValueError("confidence_mediation requires a transformers backend with hooks")
+        if getattr(backend, "model", None) is None or getattr(backend, "tokenizer", None) is None:
+            raise ValueError("confidence_mediation requires a loaded model and tokenizer")
+
+    # ------------------------------------------------------------------
+    # data preparation
+    # ------------------------------------------------------------------
+
+    def _normalize_samples(self, dataset: Any) -> List[Dict[str, Any]]:
+        raw = self.samples if self.samples is not None else dataset
+        if raw is None:
+            raise ValueError("no samples provided (pass `samples` or a dataset)")
+        samples: List[Dict[str, Any]] = []
+        for item in raw:
+            if isinstance(item, dict):
+                samples.append(dict(item))
+            elif hasattr(item, "metadata"):
+                sample = dict(item.metadata or {})
+                sample.setdefault("question", getattr(item, "text", ""))
+                sample.setdefault("answer", getattr(item, "label", None))
+                samples.append(sample)
+            else:
+                raise TypeError(f"unsupported sample type: {type(item).__name__}")
+        if self.max_samples is not None:
+            samples = samples[: self.max_samples]
+        if not samples:
+            raise ValueError("no samples provided")
+        return samples
+
+    def _prepare(
+        self, backend: InferenceBackend, samples: Sequence[Dict[str, Any]]
+    ) -> List[Dict[str, Any]]:
+        prepared = []
+        for sample in samples:
+            options = list(sample.get("options", []))
+            if len(options) < 2:
+                raise ValueError("each sample needs at least two options")
+            question = str(sample.get("question", sample.get("text", "")))
+            label = _answer_index(sample, options)
+            prompt = _mcq_prompt(question, options, self.include_abstain)
+            ids = backend.tokenizer(prompt, return_tensors=None)["input_ids"]
+            if isinstance(ids, torch.Tensor):
+                ids = ids.tolist()
+            if ids and isinstance(ids[0], list):
+                ids = ids[0]
+            option_ids = [
+                _letter_token_id(backend.tokenizer, _LETTERS[i]) for i in range(len(options))
+            ]
+            if self.include_abstain:
+                option_ids.append(_letter_token_id(backend.tokenizer, _LETTERS[len(options)]))
+            prepared.append(
+                {
+                    "sample": sample,
+                    "prompt": prompt,
+                    "input_ids": [int(x) for x in ids],
+                    "label": label,
+                    "option_ids": option_ids,
+                    "abstain_index": len(options) if self.include_abstain else None,
+                }
+            )
+        return prepared
+
+    # ------------------------------------------------------------------
+    # forward and capture
+    # ------------------------------------------------------------------
+
+    def _capture(
+        self, backend: InferenceBackend, input_ids: Sequence[int], layers: Sequence[int]
+    ) -> Tuple[np.ndarray, Dict[int, np.ndarray]]:
+        model = backend.model
+        handles = []
+        captured: Dict[int, torch.Tensor] = {}
+
+        def make_hook(layer: int):
+            def hook(module: Any, args: Any, output: Any) -> None:
+                captured[layer] = _as_tensor(output).detach().float().cpu()
+
+            return hook
+
+        try:
+            for layer in layers:
+                module = backend.hook_manager.get_layer_module(layer)
+                handles.append(module.register_forward_hook(make_hook(layer)))
+            tensor = torch.tensor([list(input_ids)], dtype=torch.long, device=backend.device)
+            with torch.inference_mode():
+                outputs = model(input_ids=tensor)
+        finally:
+            for handle in handles:
+                handle.remove()
+
+        logits = _as_tensor(outputs.logits if hasattr(outputs, "logits") else outputs)
+        logits = logits.detach().float().cpu().numpy()
+        if logits.ndim != 3:
+            raise ValueError(f"expected 3-D logits, got {logits.shape}")
+        states = {
+            layer: hidden[0, -1, :].numpy().astype(np.float64) for layer, hidden in captured.items()
+        }
+        return logits[0, -1, :], states
+
+    def _all_layers(self, backend: InferenceBackend) -> List[int]:
+        layers = list(backend.hook_manager.available_layers)
+        if self.candidate_layers is not None:
+            layers = [layer for layer in layers if layer in set(self.candidate_layers)]
+        if not layers:
+            raise ValueError("no candidate layers available")
+        return layers
+
+    # ------------------------------------------------------------------
+    # interventions
+    # ------------------------------------------------------------------
+
+    def _write_condition(
+        self,
+        backend: InferenceBackend,
+        layer: int,
+        neuron: int,
+        alpha: float,
+        residual_norm: float,
+        sign: int,
+        name: str,
+    ) -> Condition:
+        block = backend.hook_manager.get_layer_module(layer)
+        raw, post_ffn_scale, layer_scalar = _residual_write_vector(
+            backend.model, block, layer, neuron
+        )
+        if post_ffn_scale is not None:
+            raw = raw * post_ffn_scale
+        norm = float(np.linalg.norm(raw))
+        if not np.isfinite(norm) or norm == 0:
+            raise ValueError(f"invalid write vector at L{layer} N{neuron}")
+        delta = sign * alpha * residual_norm / norm * raw
+        if post_ffn_scale is not None:
+            delta = delta / layer_scalar
+            return Condition(
+                name=name,
+                kind="neuron_write",
+                layer=layer,
+                alpha=alpha,
+                delta=delta,
+                hook_point="post_ffn",
+                neuron=neuron,
+            )
+        return Condition(
+            name=name,
+            kind="neuron_write",
+            layer=layer,
+            alpha=alpha,
+            hook_point="down_proj",
+            neuron=neuron,
+            activation_delta=sign * alpha * residual_norm / norm,
+        )
+
+    def _conditions(
+        self,
+        backend: InferenceBackend,
+        layer: int,
+        vectors: ConfidenceVectors,
+    ) -> List[Condition]:
+        norm = vectors.residual_norm
+        conditions = [Condition("baseline", "baseline", layer), Condition("no_op", "no_op", layer)]
+        for alpha in self.alphas:
+            conditions.append(
+                Condition(
+                    f"confidence_high_a{alpha:g}",
+                    "direction",
+                    layer,
+                    alpha=alpha,
+                    delta=alpha * vectors.v_high,
+                )
+            )
+            conditions.append(
+                Condition(
+                    f"confidence_low_a{alpha:g}",
+                    "direction",
+                    layer,
+                    alpha=alpha,
+                    delta=alpha * vectors.v_low,
+                )
+            )
+        for sign, neuron, label in (
+            (1, self.increaser, "increaser"),
+            (-1, self.decreaser, "decreaser"),
+        ):
+            for alpha in self.alphas:
+                conditions.append(
+                    self._write_condition(
+                        backend,
+                        neuron[0],
+                        neuron[1],
+                        alpha,
+                        norm,
+                        sign,
+                        f"neuron_{label}_a{alpha:g}",
+                    )
+                )
+        if "random" in self.controls:
+            rng = np.random.default_rng(self.seed)
+            for alpha in self.alphas:
+                unit = rng.normal(size=vectors.v_high.shape[0])
+                unit *= self.vector_scale * norm / np.linalg.norm(unit)
+                conditions.append(
+                    Condition(
+                        f"random_direction_a{alpha:g}",
+                        "direction",
+                        layer,
+                        alpha=alpha,
+                        delta=alpha * unit,
+                    )
+                )
+        if "norm" in self.controls:
+            rng = np.random.default_rng(self.seed + 1)
+            target_norm = float(np.linalg.norm(vectors.v_high))
+            for alpha in self.alphas:
+                unit = rng.normal(size=vectors.v_high.shape[0])
+                unit *= target_norm / np.linalg.norm(unit)
+                conditions.append(
+                    Condition(
+                        f"norm_matched_a{alpha:g}",
+                        "direction",
+                        layer,
+                        alpha=alpha,
+                        delta=alpha * unit,
+                    )
+                )
+        return conditions
+
+    @contextmanager
+    def _apply(self, backend: InferenceBackend, condition: Condition) -> Iterator[None]:
+        if condition.kind == "baseline":
+            yield
+            return
+        if condition.kind == "no_op":
+            delta = np.zeros(backend.model.config.hidden_size, dtype=np.float64)
+            module = backend.hook_manager.get_layer_module(condition.layer)
+            handle = module.register_forward_hook(self._block_hook(delta))
+            try:
+                yield
+            finally:
+                handle.remove()
+            return
+        if condition.kind == "direction":
+            if condition.delta is None:
+                raise ValueError("direction condition requires a delta")
+            module = backend.hook_manager.get_layer_module(condition.layer)
+            handle = module.register_forward_hook(self._block_hook(condition.delta))
+            try:
+                yield
+            finally:
+                handle.remove()
+            return
+        if condition.kind == "neuron_write":
+            block = backend.hook_manager.get_layer_module(condition.layer)
+            if condition.hook_point == "post_ffn":
+                module = getattr(block, "post_feedforward_layernorm", None)
+                if module is None or condition.delta is None:
+                    raise ValueError("post-FFN write condition needs a module and delta")
+                handle = module.register_forward_hook(self._block_hook(condition.delta))
+            else:
+                module = backend.hook_manager.get_mlp_down_proj_module(condition.layer)
+                handle = module.register_forward_pre_hook(
+                    self._neuron_pre_hook(condition.neuron, condition.activation_delta)
+                )
+            try:
+                yield
+            finally:
+                handle.remove()
+            return
+        raise ValueError(f"unknown condition kind: {condition.kind}")
+
+    @staticmethod
+    def _block_hook(delta: np.ndarray):
+        def hook(module: Any, args: Any, output: Any) -> Any:
+            hidden = _as_tensor(output).clone()
+            if hidden.dim() == 3:
+                hidden[:, -1, :] += torch.as_tensor(delta, dtype=hidden.dtype, device=hidden.device)
+            elif hidden.dim() == 2:
+                hidden += torch.as_tensor(delta, dtype=hidden.dtype, device=hidden.device)
+            else:
+                raise RuntimeError(f"unexpected hidden shape {tuple(hidden.shape)}")
+            if isinstance(output, tuple):
+                return (hidden,) + output[1:]
+            return hidden
+
+        return hook
+
+    @staticmethod
+    def _neuron_pre_hook(neuron: Optional[int], activation_delta: float):
+        def hook(module: Any, args: Any) -> Any:
+            if neuron is None:
+                raise ValueError("neuron index is required")
+            z = args[0].clone()
+            if z.dim() == 3:
+                z[:, -1, neuron] += activation_delta
+            elif z.dim() == 2:
+                z[:, neuron] += activation_delta
+            else:
+                raise RuntimeError(f"unexpected down_proj input shape {tuple(z.shape)}")
+            return (z,) + tuple(args[1:])
+
+        return hook
+
+    # ------------------------------------------------------------------
+    # measurement and output
+    # ------------------------------------------------------------------
+
+    def _measure(
+        self,
+        backend: InferenceBackend,
+        prepared: Dict[str, Any],
+        condition: Condition,
+        temperature: float,
+        baseline: Optional[Dict[str, Any]] = None,
+    ) -> Dict[str, Any]:
+        layers = [condition.layer]
+        with self._apply(backend, condition):
+            logits, _ = self._capture(backend, prepared["input_ids"], layers)
+        option_logits = logits[prepared["option_ids"]]
+        abstain_index = prepared["abstain_index"]
+        summary = summarize_confidence(
+            option_logits,
+            temperature=temperature,
+            abstain_index=abstain_index,
+        )[0]
+        predicted = int(summary.predicted)
+        is_abstain = abstain_index is not None and predicted == abstain_index
+        correct = (not is_abstain) and predicted == prepared["label"]
+        row = {
+            "sample_id": prepared["sample"].get("id", prepared["sample"].get("idx")),
+            "condition": condition.name,
+            "kind": condition.kind,
+            "layer": condition.layer,
+            "alpha": condition.alpha,
+            "predicted": predicted,
+            "correct": bool(correct),
+            "abstain": bool(is_abstain),
+            "max_real_prob": summary.max_real_prob,
+            "abstain_prob": summary.abstain_prob,
+            "margin": summary.margin,
+            "entropy": summary.entropy,
+            "real_entropy": summary.real_entropy,
+            "option_logits": option_logits.tolist(),
+        }
+        if baseline is not None:
+            row["argmax_flip"] = int(predicted != baseline["predicted"])
+            row["delta_margin"] = float(summary.margin - baseline["margin"])
+            row["delta_entropy"] = float(summary.entropy - baseline["entropy"])
+        return row
+
+    def _existing_keys(self) -> set[Tuple[Any, str]]:
+        if not self.output_path or not self.resume:
+            return set()
+        path = Path(self.output_path)
+        if not path.exists():
+            return set()
+        keys = set()
+        for line in path.read_text().splitlines():
+            if not line.strip():
+                continue
+            row = json.loads(line)
+            keys.add((row.get("sample_id"), row["condition"]))
+        return keys
+
+    def run(
+        self,
+        backend: InferenceBackend,
+        dataset: Any = None,
+        prompt_strategy: Any = None,
+        **kwargs: Any,
+    ) -> ExperimentResult:
+        self.validate_backend(backend)
+        random.seed(self.seed)
+        np.random.seed(self.seed)
+        torch.manual_seed(self.seed)
+
+        samples = self._normalize_samples(dataset)
+        prepared = self._prepare(backend, samples)
+        layers = self._all_layers(backend)
+
+        states_by_layer: Dict[int, List[np.ndarray]] = {layer: [] for layer in layers}
+        option_rows: List[np.ndarray] = []
+        for item in prepared:
+            logits, states = self._capture(backend, item["input_ids"], layers)
+            item["baseline_logits"] = logits[item["option_ids"]]
+            option_rows.append(item["baseline_logits"])
+            for layer in layers:
+                states_by_layer[layer].append(states[layer])
+
+        temperature = (
+            float(self.temperature)
+            if self.temperature is not None
+            else fit_temperature(np.stack(option_rows), [item["label"] for item in prepared])
+        )
+        targets = [
+            summarize_confidence(
+                row,
+                temperature=temperature,
+                abstain_index=item["abstain_index"],
+            )[0].max_real_prob
+            for row, item in zip(option_rows, prepared)
+        ]
+        state_matrix = {layer: np.stack(rows, axis=0) for layer, rows in states_by_layer.items()}
+        ranking = rank_confidence_layers(state_matrix, targets, seed=self.seed)
+        selected = self.confidence_layer if self.confidence_layer is not None else ranking[0].layer
+        if selected not in state_matrix:
+            raise ValueError(f"confidence layer {selected} was not captured")
+        if self.confidence_layer is None and not np.isfinite(ranking[0].r2):
+            raise ValueError("confidence readout is undefined; cannot select a layer")
+
+        abstain_index = prepared[0]["abstain_index"]
+        if any(item["abstain_index"] != abstain_index for item in prepared):
+            raise ValueError("all samples must use the same option layout")
+        high, low = select_margin_trials(
+            np.stack(option_rows),
+            [item["label"] for item in prepared],
+            temperature=temperature,
+            abstain_index=abstain_index,
+            n_high=self.n_high,
+            n_low=self.n_low,
+            max_option_share=self.max_option_share,
+        )
+        if len(high) < 2 or len(low) < 2:
+            raise ValueError("not enough high/low-margin trials to build vectors")
+        selected_states = state_matrix[selected]
+        vectors = build_confidence_vectors(
+            selected_states[high],
+            selected_states[low],
+            residual_norm=np.linalg.norm(selected_states, axis=1),
+            scale=self.vector_scale,
+        )
+        conditions = self._conditions(backend, selected, vectors)
+
+        existing = self._existing_keys()
+        rows: List[Dict[str, Any]] = []
+        out = None
+        if self.output_path:
+            Path(self.output_path).parent.mkdir(parents=True, exist_ok=True)
+            out = open(self.output_path, "a")
+
+        try:
+            for item in prepared:
+                baseline = self._measure(backend, item, conditions[0], temperature)
+                baseline["argmax_flip"] = 0
+                baseline["delta_margin"] = 0.0
+                baseline["delta_entropy"] = 0.0
+                key = (baseline["sample_id"], baseline["condition"])
+                if key not in existing:
+                    rows.append(baseline)
+                    if out:
+                        out.write(json.dumps(baseline) + "\n")
+                for condition in conditions[1:]:
+                    key = (item["sample"].get("id", item["sample"].get("idx")), condition.name)
+                    if key in existing:
+                        continue
+                    row = self._measure(backend, item, condition, temperature, baseline)
+                    rows.append(row)
+                    if out:
+                        out.write(json.dumps(row) + "\n")
+        finally:
+            if out:
+                out.close()
+
+        baseline_by_id = {row["sample_id"]: row for row in rows if row["condition"] == "baseline"}
+        no_op_rows = [row for row in rows if row["condition"] == "no_op"]
+        no_op_identical = bool(no_op_rows) and all(
+            np.array_equal(
+                np.asarray(row["option_logits"]),
+                np.asarray(baseline_by_id[row["sample_id"]]["option_logits"]),
+            )
+            for row in no_op_rows
+            if row["sample_id"] in baseline_by_id
+        )
+        metrics = {
+            "n_samples": len(prepared),
+            "selected_confidence_layer": int(selected),
+            "confidence_layer_r2": float(ranking[0].r2),
+            "layer_ranking": [
+                {"layer": item.layer, "r2": None if np.isnan(item.r2) else float(item.r2)}
+                for item in ranking
+            ],
+            "temperature": temperature,
+            "confidence_vector_norm": float(np.linalg.norm(vectors.v_high)),
+            "n_high": len(high),
+            "n_low": len(low),
+            "no_op_identical": bool(no_op_identical),
+            "conditions": [condition.name for condition in conditions],
+            "n_rows": len(rows),
+        }
+        return ExperimentResult(
+            experiment_name=self.name,
+            model_name=backend.model_name,
+            prompt_strategy="mcq_answer_colon",
+            metrics=metrics,
+            metadata={
+                "description": self.description,
+                "output_path": self.output_path,
+                "increaser": list(self.increaser),
+                "decreaser": list(self.decreaser),
+            },
+        )
