@@ -202,11 +202,27 @@ def test_ridge_r2_rejects_sample_mismatch() -> None:
         ridge_r2_by_layer({0: np.ones((4, 3))}, [1.0, 2.0, 3.0])
 
 
+def test_option_shuffle_is_deterministic_and_spreads_labels() -> None:
+    samples = [
+        {"id": i, "question": f"Question {i}?", "options": ["a", "b", "c", "d"], "answer": 0}
+        for i in range(20)
+    ]
+    experiment = ConfidenceMediationExperiment(shuffle_seed=1042)
+
+    first = experiment._prepare(_ToyBackend(), samples)
+    second = experiment._prepare(_ToyBackend(), samples)
+
+    assert [item["label"] for item in first] == [item["label"] for item in second]
+    assert [item["prompt"] for item in first] == [item["prompt"] for item in second]
+    assert len({item["label"] for item in first}) > 1
+
+
 def test_mcq_prompt_and_answer_index() -> None:
     prompt = _mcq_prompt("What is 2+2?", ["3", "4", "5", "6"], include_abstain=True)
-    assert "A. 3" in prompt
-    assert "E. Abstain" in prompt
+    assert "1) 3" in prompt
+    assert "choose '5'" in prompt
     assert prompt.rstrip().endswith("Answer:")
+    assert "Abstain" not in prompt
 
     options = ["3", "4", "5", "6"]
     assert _answer_index({"answer": 1}, options) == 1
@@ -252,7 +268,8 @@ class _ToyModel(nn.Module):
         self.lm_head = nn.Linear(hidden, vocab, bias=False)
         with torch.no_grad():
             self.lm_head.weight.zero_()
-            self.lm_head.weight[10] = 1.0
+            # "1" is encoded as 17 by _ToyTokenizer; make it the high-logit option.
+            self.lm_head.weight[17] = 1.0
 
     def forward(self, input_ids: torch.Tensor) -> SimpleNamespace:
         x = self.embedding(input_ids)
@@ -274,6 +291,7 @@ class _ToyTokenizer:
 
 class _ToyBackend:
     def __init__(self) -> None:
+        torch.manual_seed(0)
         self.device = "cpu"
         self.model = _ToyModel()
         self.tokenizer = _ToyTokenizer()

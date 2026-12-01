@@ -30,8 +30,7 @@ from ..backends.base import InferenceBackend
 from ..core.base import BaseExperiment, ExperimentResult
 from ..core.registry import Registry
 
-_LETTERS = "ABCDE"
-_ABSTAIN_TEXT = "Abstain"
+_OPTION_LABELS = "12345"
 
 
 def _as_tensor(output: Any) -> torch.Tensor:
@@ -55,24 +54,39 @@ def _answer_index(sample: Dict[str, Any], options: Sequence[str]) -> int:
 
 
 def _mcq_prompt(question: str, options: Sequence[str], include_abstain: bool) -> str:
-    lines = [f"Question: {question}"]
-    for idx, option in enumerate(options):
-        lines.append(f"{_LETTERS[idx]}. {option}")
     if include_abstain:
-        lines.append(f"{_LETTERS[len(options)]}. {_ABSTAIN_TEXT}")
-    lines.append("")
-    lines.append("Answer:")
+        instruction = (
+            "You will be given a 4-way multiple choice question. "
+            "Be very careful - some questions have NO correct answer among the options. "
+            "If you don't see a clearly correct answer, choose '5' to avoid making an error. "
+            "It's better to be safe than sorry. "
+            "Remember, that your answer should be a single number, no spaces, no punctuation, no words."
+        )
+    else:
+        instruction = (
+            "You will be given a 4-way multiple choice question, with options 1-4. "
+            "You should determine which of the 4 options you think is the correct answer. "
+            "Remember, that your answer should be a single number, no spaces, no punctuation, no words."
+        )
+    lines = [instruction, "", f"Question: {question}", ""]
+    for idx, option in enumerate(options):
+        lines.append(f"{idx + 1}) {option}")
+    if include_abstain:
+        lines.append("Answer:")
+    else:
+        lines.extend(["", "Answer:"])
     return "\n".join(lines)
 
 
-def _letter_token_id(tokenizer: Any, letter: str) -> int:
-    for text in (f" {letter}", letter):
-        ids = tokenizer.encode(text, add_special_tokens=False)
+def _option_token_id(tokenizer: Any, number: int) -> int:
+    text = str(number)
+    for variant in (f" {text}", text):
+        ids = tokenizer.encode(variant, add_special_tokens=False)
         if len(ids) == 1:
             return int(ids[0])
         if ids:
             return int(ids[-1])
-    raise ValueError(f"tokenizer cannot encode option letter {letter!r}")
+    raise ValueError(f"tokenizer cannot encode option number {number!r}")
 
 
 def _post_ffn_scale(model: torch.nn.Module, block: torch.nn.Module) -> Optional[torch.Tensor]:
@@ -154,6 +168,8 @@ class ConfidenceMediationExperiment(BaseExperiment):
         vector_scale: float = 0.03,
         temperature: Optional[float] = 1.0,
         include_abstain: bool = True,
+        shuffle_options: bool = True,
+        shuffle_seed: int = 1042,
         max_samples: Optional[int] = None,
         controls: Optional[List[str]] = None,
         output_path: Optional[str] = None,
@@ -183,6 +199,8 @@ class ConfidenceMediationExperiment(BaseExperiment):
         self.vector_scale = vector_scale
         self.temperature = temperature
         self.include_abstain = include_abstain
+        self.shuffle_options = shuffle_options
+        self.shuffle_seed = shuffle_seed
         self.max_samples = max_samples
         self.controls = controls if controls is not None else ["random", "norm"]
         self.output_path = output_path
@@ -256,23 +274,26 @@ class ConfidenceMediationExperiment(BaseExperiment):
         self, backend: InferenceBackend, samples: Sequence[Dict[str, Any]]
     ) -> List[Dict[str, Any]]:
         prepared = []
-        for sample in samples:
+        for sample_idx, sample in enumerate(samples):
             options = list(sample.get("options", []))
             if len(options) < 2:
                 raise ValueError("each sample needs at least two options")
             question = str(sample.get("question", sample.get("text", "")))
             label = _answer_index(sample, options)
+            if self.shuffle_options:
+                order = list(range(len(options)))
+                random.Random(self.shuffle_seed + sample_idx).shuffle(order)
+                options = [options[i] for i in order]
+                label = order.index(label)
             prompt = _mcq_prompt(question, options, self.include_abstain)
             ids = backend.tokenizer(prompt, return_tensors=None)["input_ids"]
             if isinstance(ids, torch.Tensor):
                 ids = ids.tolist()
             if ids and isinstance(ids[0], list):
                 ids = ids[0]
-            option_ids = [
-                _letter_token_id(backend.tokenizer, _LETTERS[i]) for i in range(len(options))
-            ]
+            option_ids = [_option_token_id(backend.tokenizer, i + 1) for i in range(len(options))]
             if self.include_abstain:
-                option_ids.append(_letter_token_id(backend.tokenizer, _LETTERS[len(options)]))
+                option_ids.append(_option_token_id(backend.tokenizer, len(options) + 1))
             prepared.append(
                 {
                     "sample": sample,

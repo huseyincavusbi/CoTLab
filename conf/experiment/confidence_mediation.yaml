@@ -44,6 +44,9 @@ require_correct: true
 vector_scale: 0.03
 temperature: 1.0
 include_abstain: true
+# Match the reference protocol: numbered options and deterministic shuffling.
+shuffle_options: true
+shuffle_seed: 1042
 
 # Smoke runs: cap the number of samples.
 max_samples: null

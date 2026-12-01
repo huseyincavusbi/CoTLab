@@ -17,6 +17,12 @@ option logits at the answer colon. It then:
 5. Runs baseline, no-op, confidence-direction, H-Neuron, and control conditions.
 6. Writes one JSONL row per prompt × condition.
 
+## Prompt format
+
+Prompts follow the reference protocol: options are numbered `1)`–`4)`, the
+abstention instruction uses `5`, and option order is shuffled deterministically
+with seed `1042`. The shuffled ground-truth position is tracked per sample.
+
 ## Vector/evaluation split
 
 Keep the vector-construction prompts disjoint from the evaluation prompts.
