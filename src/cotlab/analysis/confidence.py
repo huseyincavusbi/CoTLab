@@ -358,14 +358,17 @@ def ridge_r2_by_layer(
             scores[int(layer)] = float("nan")
             continue
 
-        folds = min(n_splits, x.shape[0])
+        folds = min(n_splits, x.shape[0] // 2)
+        if folds < 2:
+            scores[int(layer)] = float("nan")
+            continue
         splitter = KFold(n_splits=folds, shuffle=True, random_state=seed)
         fold_scores: list[float] = []
         for train_idx, test_idx in splitter.split(x):
             scaler = StandardScaler()
             x_train = scaler.fit_transform(x[train_idx])
             x_test = scaler.transform(x[test_idx])
-            model = Ridge(alpha=alpha, solver="svd")
+            model = Ridge(alpha=alpha, solver="lsqr")
             model.fit(x_train, target[train_idx])
             fold_scores.append(float(r2_score(target[test_idx], model.predict(x_test))))
         scores[int(layer)] = float(np.mean(fold_scores))

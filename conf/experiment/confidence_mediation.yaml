@@ -26,6 +26,9 @@ screen_layers: true
 n_high: 25
 n_low: 25
 max_option_share: 0.28
+# Keep only correct, non-abstained trials. Set false only for pipeline smoke tests
+# on models that are too small to follow the prompt.
+require_correct: true
 
 # Vector scale and confidence readout.
 vector_scale: 0.03

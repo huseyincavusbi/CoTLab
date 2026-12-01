@@ -315,3 +315,34 @@ def test_confidence_mediation_config_target() -> None:
     assert cfg._target_ == "cotlab.experiments.ConfidenceMediationExperiment"
     assert cfg.include_abstain is True
     assert cfg.vector_scale == pytest.approx(0.03)
+
+
+def test_confidence_mediation_output_truncates_without_resume(tmp_path: Path) -> None:
+    samples = [
+        {"id": i, "question": f"Question {i}?", "options": ["a", "b", "c", "d"], "answer": 0}
+        for i in range(6)
+    ]
+    backend = _ToyBackend()
+    output_path = tmp_path / "rows.jsonl"
+    experiment = ConfidenceMediationExperiment(
+        samples=samples,
+        increaser=(0, 0),
+        decreaser=(1, 0),
+        alphas=[0.5],
+        controls=[],
+        n_high=2,
+        n_low=2,
+        max_option_share=1.0,
+        require_correct=False,
+        output_path=str(output_path),
+        resume=False,
+        seed=0,
+    )
+
+    experiment.run(backend)
+    first = output_path.read_text().count("\n")
+    experiment.run(backend)
+    second = output_path.read_text().count("\n")
+
+    assert first > 0
+    assert second == first

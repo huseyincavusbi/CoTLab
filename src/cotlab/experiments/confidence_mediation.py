@@ -146,6 +146,7 @@ class ConfidenceMediationExperiment(BaseExperiment):
         n_high: int = 25,
         n_low: int = 25,
         max_option_share: float = 0.28,
+        require_correct: bool = True,
         vector_scale: float = 0.03,
         temperature: Optional[float] = 1.0,
         include_abstain: bool = True,
@@ -168,6 +169,7 @@ class ConfidenceMediationExperiment(BaseExperiment):
         self.n_high = n_high
         self.n_low = n_low
         self.max_option_share = max_option_share
+        self.require_correct = require_correct
         self.vector_scale = vector_scale
         self.temperature = temperature
         self.include_abstain = include_abstain
@@ -600,6 +602,7 @@ class ConfidenceMediationExperiment(BaseExperiment):
             [item["label"] for item in prepared],
             temperature=temperature,
             abstain_index=abstain_index,
+            require_correct=self.require_correct,
             n_high=self.n_high,
             n_low=self.n_low,
             max_option_share=self.max_option_share,
@@ -619,8 +622,9 @@ class ConfidenceMediationExperiment(BaseExperiment):
         rows: List[Dict[str, Any]] = []
         out = None
         if self.output_path:
-            Path(self.output_path).parent.mkdir(parents=True, exist_ok=True)
-            out = open(self.output_path, "a")
+            path = Path(self.output_path)
+            path.parent.mkdir(parents=True, exist_ok=True)
+            out = open(path, "a" if self.resume else "w")
 
         try:
             for item in prepared:
