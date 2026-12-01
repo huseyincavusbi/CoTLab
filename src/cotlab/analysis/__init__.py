@@ -15,6 +15,7 @@ from .confidence import (
 )
 from .cot_parser import CoTParser, ReasoningStep
 from .faithfulness_metrics import FaithfulnessMetrics, FaithfulnessScore
+from .mediation import MediationResult, estimate_mediation, paired_deltas
 
 __all__ = [
     "CoTParser",
@@ -32,4 +33,7 @@ __all__ = [
     "select_margin_trials",
     "softmax_option_probs",
     "summarize_confidence",
+    "MediationResult",
+    "estimate_mediation",
+    "paired_deltas",
 ]
