@@ -23,6 +23,7 @@ from cotlab.datasets.loaders import SimpleQA4MCQDataset
 from cotlab.experiments.confidence_mediation import (
     ConfidenceMediationExperiment,
     _answer_index,
+    _hidden_size,
     _mcq_prompt,
 )
 from cotlab.patching.hooks import HookManager
@@ -200,6 +201,11 @@ def test_rank_confidence_layers_handles_constant_targets() -> None:
 def test_ridge_r2_rejects_sample_mismatch() -> None:
     with pytest.raises(ValueError, match="samples"):
         ridge_r2_by_layer({0: np.ones((4, 3))}, [1.0, 2.0, 3.0])
+
+
+def test_hidden_size_reads_nested_text_config() -> None:
+    model = SimpleNamespace(config=SimpleNamespace(text_config=SimpleNamespace(hidden_size=2560)))
+    assert _hidden_size(model) == 2560
 
 
 def test_option_shuffle_is_deterministic_and_spreads_labels() -> None:

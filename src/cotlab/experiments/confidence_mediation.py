@@ -39,6 +39,20 @@ def _as_tensor(output: Any) -> torch.Tensor:
     return output
 
 
+def _hidden_size(model: torch.nn.Module) -> int:
+    config = getattr(model, "config", None)
+    hidden = getattr(config, "hidden_size", None)
+    if hidden is None:
+        text_config = getattr(config, "text_config", None)
+        hidden = getattr(text_config, "hidden_size", None)
+    if hidden is None:
+        embeddings = model.get_input_embeddings()
+        hidden = getattr(embeddings, "embedding_dim", None)
+    if hidden is None:
+        raise ValueError("cannot determine model hidden size")
+    return int(hidden)
+
+
 def _answer_index(sample: Dict[str, Any], options: Sequence[str]) -> int:
     answer = sample.get("answer", sample.get("label"))
     if isinstance(answer, (int, np.integer)):
@@ -476,7 +490,7 @@ class ConfidenceMediationExperiment(BaseExperiment):
             yield
             return
         if condition.kind == "no_op":
-            delta = np.zeros(backend.model.config.hidden_size, dtype=np.float64)
+            delta = np.zeros(_hidden_size(backend.model), dtype=np.float64)
             module = backend.hook_manager.get_layer_module(condition.layer)
             handle = module.register_forward_hook(self._block_hook(delta))
             try:
