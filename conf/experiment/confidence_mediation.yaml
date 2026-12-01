@@ -6,7 +6,15 @@ description: "Confidence-direction and H-Neuron interventions for causal mediati
 
 # Provide a list of dicts: {id, question, options: [...], answer: index-or-text}.
 # When null, the composed dataset is iterated (samples must expose options).
+# These are the held-out evaluation samples.
 samples: null
+
+# Separate prompt set for temperature fitting, layer screening, and vector
+# construction. Keep this disjoint from `samples`. When null, `samples` is
+# split deterministically by `vector_fraction`.
+vector_samples: null
+vector_fraction: 0.25
+max_vector_samples: null
 
 # H-Neuron coordinates.
 increaser: [25, 3877]
@@ -21,6 +29,8 @@ alphas: [0.0, 0.5, 1.5, 2.0]
 confidence_layer: null
 candidate_layers: null
 screen_layers: true
+# Refuse to auto-select a layer whose confidence readout is not positive.
+min_layer_r2: 0.0
 
 # High/low-margin trial selection.
 n_high: 25

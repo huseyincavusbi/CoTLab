@@ -138,11 +138,15 @@ class ConfidenceMediationExperiment(BaseExperiment):
         name: str = "confidence_mediation",
         description: str = ("Confidence-direction and H-Neuron interventions for causal mediation"),
         samples: Optional[List[Dict[str, Any]]] = None,
+        vector_samples: Optional[List[Dict[str, Any]]] = None,
+        vector_fraction: float = 0.25,
+        max_vector_samples: Optional[int] = None,
         increaser: Tuple[int, int] = (25, 3877),
         decreaser: Tuple[int, int] = (14, 1027),
         alphas: Optional[List[float]] = None,
         confidence_layer: Optional[int] = None,
         candidate_layers: Optional[List[int]] = None,
+        min_layer_r2: float = 0.0,
         n_high: int = 25,
         n_low: int = 25,
         max_option_share: float = 0.28,
@@ -161,11 +165,17 @@ class ConfidenceMediationExperiment(BaseExperiment):
         self._name = name
         self.description = description
         self.samples = samples
+        self.vector_samples = vector_samples
+        self.vector_fraction = vector_fraction
+        self.max_vector_samples = max_vector_samples
+        if not 0 < vector_fraction < 1:
+            raise ValueError("vector_fraction must be in (0, 1)")
         self.increaser = increaser
         self.decreaser = decreaser
         self.alphas = list(alphas) if alphas is not None else [0.0, 0.5, 1.5, 2.0]
         self.confidence_layer = confidence_layer
         self.candidate_layers = candidate_layers
+        self.min_layer_r2 = min_layer_r2
         self.n_high = n_high
         self.n_low = n_low
         self.max_option_share = max_option_share
@@ -194,8 +204,9 @@ class ConfidenceMediationExperiment(BaseExperiment):
     # data preparation
     # ------------------------------------------------------------------
 
-    def _normalize_samples(self, dataset: Any) -> List[Dict[str, Any]]:
-        raw = self.samples if self.samples is not None else dataset
+    def _coerce_samples(
+        self, raw: Any, *, max_samples: Optional[int] = None
+    ) -> List[Dict[str, Any]]:
         if raw is None:
             raise ValueError("no samples provided (pass `samples` or a dataset)")
         samples: List[Dict[str, Any]] = []
@@ -209,11 +220,37 @@ class ConfidenceMediationExperiment(BaseExperiment):
                 samples.append(sample)
             else:
                 raise TypeError(f"unsupported sample type: {type(item).__name__}")
-        if self.max_samples is not None:
-            samples = samples[: self.max_samples]
+        if max_samples is not None:
+            samples = samples[:max_samples]
         if not samples:
             raise ValueError("no samples provided")
         return samples
+
+    def _split_samples(self, dataset: Any) -> tuple[List[Dict[str, Any]], List[Dict[str, Any]]]:
+        raw = self.samples if self.samples is not None else dataset
+        evaluation = self._coerce_samples(raw)
+        if self.vector_samples is not None:
+            vector = self._coerce_samples(self.vector_samples, max_samples=self.max_vector_samples)
+        else:
+            if len(evaluation) < 4:
+                raise ValueError(
+                    "at least four samples are required when vector_samples is not provided"
+                )
+            n_vector = max(2, int(round(len(evaluation) * self.vector_fraction)))
+            n_vector = min(n_vector, len(evaluation) - 2)
+            vector = evaluation[:n_vector]
+            evaluation = evaluation[n_vector:]
+        if self.max_samples is not None:
+            evaluation = evaluation[: self.max_samples]
+        if not vector or not evaluation:
+            raise ValueError("both vector and evaluation samples are required")
+
+        vector_ids = {sample.get("id") for sample in vector if sample.get("id") is not None}
+        eval_ids = {sample.get("id") for sample in evaluation if sample.get("id") is not None}
+        overlap = vector_ids & eval_ids
+        if overlap:
+            raise ValueError(f"vector and evaluation samples overlap: {sorted(overlap)[:5]}")
+        return vector, evaluation
 
     def _prepare(
         self, backend: InferenceBackend, samples: Sequence[Dict[str, Any]]
@@ -560,13 +597,14 @@ class ConfidenceMediationExperiment(BaseExperiment):
         np.random.seed(self.seed)
         torch.manual_seed(self.seed)
 
-        samples = self._normalize_samples(dataset)
-        prepared = self._prepare(backend, samples)
+        vector_samples, eval_samples = self._split_samples(dataset)
+        prepared_vector = self._prepare(backend, vector_samples)
+        prepared_eval = self._prepare(backend, eval_samples)
         layers = self._all_layers(backend)
 
         states_by_layer: Dict[int, List[np.ndarray]] = {layer: [] for layer in layers}
         option_rows: List[np.ndarray] = []
-        for item in prepared:
+        for item in prepared_vector:
             logits, states = self._capture(backend, item["input_ids"], layers)
             item["baseline_logits"] = logits[item["option_ids"]]
             option_rows.append(item["baseline_logits"])
@@ -576,7 +614,7 @@ class ConfidenceMediationExperiment(BaseExperiment):
         temperature = (
             float(self.temperature)
             if self.temperature is not None
-            else fit_temperature(np.stack(option_rows), [item["label"] for item in prepared])
+            else fit_temperature(np.stack(option_rows), [item["label"] for item in prepared_vector])
         )
         targets = [
             summarize_confidence(
@@ -584,7 +622,7 @@ class ConfidenceMediationExperiment(BaseExperiment):
                 temperature=temperature,
                 abstain_index=item["abstain_index"],
             )[0].max_real_prob
-            for row, item in zip(option_rows, prepared)
+            for row, item in zip(option_rows, prepared_vector)
         ]
         state_matrix = {layer: np.stack(rows, axis=0) for layer, rows in states_by_layer.items()}
         ranking = rank_confidence_layers(state_matrix, targets, seed=self.seed)
@@ -593,13 +631,18 @@ class ConfidenceMediationExperiment(BaseExperiment):
             raise ValueError(f"confidence layer {selected} was not captured")
         if self.confidence_layer is None and not np.isfinite(ranking[0].r2):
             raise ValueError("confidence readout is undefined; cannot select a layer")
+        if self.confidence_layer is None and ranking[0].r2 < self.min_layer_r2:
+            raise ValueError(
+                "no layer has a positive confidence readout "
+                f"(best R2={ranking[0].r2:.3f} at layer {ranking[0].layer})"
+            )
 
-        abstain_index = prepared[0]["abstain_index"]
-        if any(item["abstain_index"] != abstain_index for item in prepared):
+        abstain_index = prepared_vector[0]["abstain_index"]
+        if any(item["abstain_index"] != abstain_index for item in prepared_vector + prepared_eval):
             raise ValueError("all samples must use the same option layout")
         high, low = select_margin_trials(
             np.stack(option_rows),
-            [item["label"] for item in prepared],
+            [item["label"] for item in prepared_vector],
             temperature=temperature,
             abstain_index=abstain_index,
             require_correct=self.require_correct,
@@ -627,7 +670,7 @@ class ConfidenceMediationExperiment(BaseExperiment):
             out = open(path, "a" if self.resume else "w")
 
         try:
-            for item in prepared:
+            for item in prepared_eval:
                 baseline = self._measure(backend, item, conditions[0], temperature)
                 baseline["argmax_flip"] = 0
                 baseline["delta_margin"] = 0.0
@@ -660,7 +703,8 @@ class ConfidenceMediationExperiment(BaseExperiment):
             if row["sample_id"] in baseline_by_id
         )
         metrics = {
-            "n_samples": len(prepared),
+            "n_vector_samples": len(prepared_vector),
+            "n_eval_samples": len(prepared_eval),
             "selected_confidence_layer": int(selected),
             "confidence_layer_r2": float(ranking[0].r2),
             "layer_ranking": [

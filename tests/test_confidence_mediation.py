@@ -19,6 +19,7 @@ from cotlab.analysis.confidence import (
     softmax_option_probs,
     summarize_confidence,
 )
+from cotlab.datasets.loaders import SimpleQA4MCQDataset
 from cotlab.experiments.confidence_mediation import (
     ConfidenceMediationExperiment,
     _answer_index,
@@ -288,21 +289,24 @@ def test_confidence_mediation_toy_run() -> None:
     ]
     backend = _ToyBackend()
     experiment = ConfidenceMediationExperiment(
-        samples=samples,
+        vector_samples=samples[:5],
+        samples=samples[5:],
         increaser=(0, 0),
         decreaser=(1, 0),
         alphas=[0.5],
         controls=[],
+        confidence_layer=0,
         n_high=2,
         n_low=2,
         max_option_share=1.0,
-        max_samples=10,
+        require_correct=False,
         seed=0,
     )
 
     result = experiment.run(backend)
 
-    assert result.metrics["n_samples"] == 10
+    assert result.metrics["n_vector_samples"] == 5
+    assert result.metrics["n_eval_samples"] == 5
     assert result.metrics["no_op_identical"] is True
     assert result.metrics["selected_confidence_layer"] in backend.hook_manager.available_layers
     assert "confidence_high_a0.5" in result.metrics["conditions"]
@@ -320,16 +324,18 @@ def test_confidence_mediation_config_target() -> None:
 def test_confidence_mediation_output_truncates_without_resume(tmp_path: Path) -> None:
     samples = [
         {"id": i, "question": f"Question {i}?", "options": ["a", "b", "c", "d"], "answer": 0}
-        for i in range(6)
+        for i in range(8)
     ]
     backend = _ToyBackend()
     output_path = tmp_path / "rows.jsonl"
     experiment = ConfidenceMediationExperiment(
-        samples=samples,
+        vector_samples=samples[:4],
+        samples=samples[4:],
         increaser=(0, 0),
         decreaser=(1, 0),
         alphas=[0.5],
         controls=[],
+        confidence_layer=0,
         n_high=2,
         n_low=2,
         max_option_share=1.0,
@@ -346,3 +352,40 @@ def test_confidence_mediation_output_truncates_without_resume(tmp_path: Path) ->
 
     assert first > 0
     assert second == first
+
+
+def test_confidence_mediation_rejects_vector_eval_overlap() -> None:
+    samples = [{"id": "same", "question": "Q?", "options": ["a", "b", "c", "d"], "answer": 0}]
+    experiment = ConfidenceMediationExperiment(
+        vector_samples=samples,
+        samples=samples,
+        increaser=(0, 0),
+        decreaser=(1, 0),
+        alphas=[0.5],
+        controls=[],
+    )
+
+    with pytest.raises(ValueError, match="overlap"):
+        experiment.run(_ToyBackend())
+
+
+def test_simpleqa_4mcq_dataset_parses_csv(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    csv_path = tmp_path / "phase1_questions.csv"
+    csv_path.write_text(
+        "question,choice_1,choice_2,choice_3,choice_4\n"
+        "Who wrote Hamlet?,Shakespeare,Marlowe,Jonson,Webster\n"
+        "What is 2+2?,4,3,5,6\n"
+    )
+    monkeypatch.setattr(
+        "huggingface_hub.hf_hub_download",
+        lambda **kwargs: str(csv_path),
+    )
+
+    dataset = SimpleQA4MCQDataset(split="phase1")
+
+    assert len(dataset) == 2
+    first = dataset[0]
+    assert first.text == "Who wrote Hamlet?"
+    assert first.metadata["options"] == ["Shakespeare", "Marlowe", "Jonson", "Webster"]
+    assert first.metadata["answer"] == 0
+    assert first.metadata["id"] == "phase1_0"

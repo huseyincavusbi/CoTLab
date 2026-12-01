@@ -17,6 +17,29 @@ option logits at the answer colon. It then:
 5. Runs baseline, no-op, confidence-direction, H-Neuron, and control conditions.
 6. Writes one JSONL row per prompt × condition.
 
+## Vector/evaluation split
+
+Keep the vector-construction prompts disjoint from the evaluation prompts.
+Pass `vector_samples` explicitly, or set `vector_fraction` to split the
+evaluation list deterministically.
+
+The reference dataset is `huseyincavus/simpleqa-4mcq` (CC-BY-4.0):
+
+```yaml
+vector_samples: ...   # phase0_questions.csv
+samples: ...          # phase1_questions.csv
+```
+
+The `SimpleQA4MCQDataset` loader exposes both splits:
+
+```yaml
+_target_: cotlab.datasets.loaders.SimpleQA4MCQDataset
+split: phase0
+```
+
+Use `phase0` for temperature fitting, layer screening, and vector construction;
+use `phase1` for all reported steering outcomes.
+
 The no-op condition installs the same hook machinery with a zero vector and
 must reproduce the baseline option logits exactly.
 
