@@ -1,5 +1,15 @@
 """Analysis and metrics module."""
 
+from .confidence import (
+    ConfidenceSummary,
+    ConfidenceVectors,
+    build_confidence_vectors,
+    fit_temperature,
+    option_nll,
+    select_margin_trials,
+    softmax_option_probs,
+    summarize_confidence,
+)
 from .cot_parser import CoTParser, ReasoningStep
 from .faithfulness_metrics import FaithfulnessMetrics, FaithfulnessScore
 
@@ -8,4 +18,12 @@ __all__ = [
     "ReasoningStep",
     "FaithfulnessMetrics",
     "FaithfulnessScore",
+    "ConfidenceSummary",
+    "ConfidenceVectors",
+    "build_confidence_vectors",
+    "fit_temperature",
+    "option_nll",
+    "select_margin_trials",
+    "softmax_option_probs",
+    "summarize_confidence",
 ]
