@@ -1,11 +1,13 @@
 """Tests for confidence calibration and direction construction."""
 
+from pathlib import Path
 from types import SimpleNamespace
 
 import numpy as np
 import pytest
 import torch
 import torch.nn as nn
+from omegaconf import OmegaConf
 
 from cotlab.analysis.confidence import (
     build_confidence_vectors,
@@ -305,3 +307,11 @@ def test_confidence_mediation_toy_run() -> None:
     assert result.metrics["selected_confidence_layer"] in backend.hook_manager.available_layers
     assert "confidence_high_a0.5" in result.metrics["conditions"]
     assert result.metrics["n_rows"] > 0
+
+
+def test_confidence_mediation_config_target() -> None:
+    path = Path(__file__).parent.parent / "conf/experiment/confidence_mediation.yaml"
+    cfg = OmegaConf.load(path)
+    assert cfg._target_ == "cotlab.experiments.ConfidenceMediationExperiment"
+    assert cfg.include_abstain is True
+    assert cfg.vector_scale == pytest.approx(0.03)
