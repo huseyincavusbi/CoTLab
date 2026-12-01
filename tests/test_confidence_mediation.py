@@ -7,6 +7,8 @@ from cotlab.analysis.confidence import (
     build_confidence_vectors,
     fit_temperature,
     option_nll,
+    rank_confidence_layers,
+    ridge_r2_by_layer,
     select_margin_trials,
     softmax_option_probs,
     summarize_confidence,
@@ -147,3 +149,41 @@ def test_invalid_inputs_raise() -> None:
         build_confidence_vectors(np.ones((2, 3)), np.ones((2, 4)), residual_norm=1.0)
     with pytest.raises(ValueError, match="at least two options"):
         softmax_option_probs([[1.0]])
+
+
+def test_rank_confidence_layers_recovers_signal_layer() -> None:
+    rng = np.random.default_rng(7)
+    n_samples = 80
+    hidden = 12
+    targets = rng.normal(size=n_samples)
+    weights = rng.normal(size=hidden)
+
+    signal = np.outer(targets, weights) + rng.normal(scale=0.05, size=(n_samples, hidden))
+    states = {
+        0: rng.normal(size=(n_samples, hidden)),
+        1: rng.normal(size=(n_samples, hidden)),
+        2: signal,
+        3: rng.normal(size=(n_samples, hidden)),
+    }
+
+    scores = ridge_r2_by_layer(states, targets, n_splits=5)
+    ranked = rank_confidence_layers(states, targets, n_splits=5)
+
+    assert scores[2] > 0.95
+    assert ranked[0].layer == 2
+    assert ranked[0].r2 == pytest.approx(scores[2])
+    assert all(item.r2 < scores[2] for item in ranked[1:])
+
+
+def test_rank_confidence_layers_handles_constant_targets() -> None:
+    states = {0: np.ones((5, 3)), 1: np.ones((5, 3))}
+    scores = ridge_r2_by_layer(states, [1.0] * 5)
+    ranked = rank_confidence_layers(states, [1.0] * 5)
+
+    assert all(np.isnan(score) for score in scores.values())
+    assert {item.layer for item in ranked} == {0, 1}
+
+
+def test_ridge_r2_rejects_sample_mismatch() -> None:
+    with pytest.raises(ValueError, match="samples"):
+        ridge_r2_by_layer({0: np.ones((4, 3))}, [1.0, 2.0, 3.0])

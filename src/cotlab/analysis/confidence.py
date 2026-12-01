@@ -11,9 +11,13 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from math import sqrt
-from typing import Sequence
+from typing import Mapping, Sequence
 
 import numpy as np
+from sklearn.linear_model import Ridge
+from sklearn.metrics import r2_score
+from sklearn.model_selection import KFold
+from sklearn.preprocessing import StandardScaler
 
 _EPS = 1e-12
 
@@ -40,6 +44,14 @@ class ConfidenceVectors:
     raw_direction: np.ndarray
     residual_norm: float
     scale: float
+
+
+@dataclass(frozen=True)
+class LayerScore:
+    """Cross-validated ridge readout score for one layer."""
+
+    layer: int
+    r2: float
 
 
 def softmax_option_probs(
@@ -307,12 +319,92 @@ def build_confidence_vectors(
     )
 
 
+def ridge_r2_by_layer(
+    states_by_layer: Mapping[int, np.ndarray | Sequence[Sequence[float]]],
+    targets: Sequence[float],
+    *,
+    alpha: float = 1.0,
+    n_splits: int = 5,
+    seed: int = 0,
+) -> dict[int, float]:
+    """Fit a cross-validated ridge readout per layer.
+
+    Each layer's answer-colon states are standardized and used to predict the
+    continuous target (for example calibrated confidence). The returned value
+    is the mean held-out R² over folds. Layers with fewer than three samples
+    or constant targets receive ``nan``.
+    """
+    if alpha < 0:
+        raise ValueError("alpha must be non-negative")
+    if n_splits < 2:
+        raise ValueError("n_splits must be >= 2")
+
+    target = np.asarray(targets, dtype=np.float64)
+    if target.ndim != 1:
+        raise ValueError("targets must be 1-D")
+    if target.size < 3:
+        return {int(layer): float("nan") for layer in states_by_layer}
+
+    scores: dict[int, float] = {}
+    for layer, states in states_by_layer.items():
+        x = np.asarray(states, dtype=np.float64)
+        if x.ndim != 2:
+            raise ValueError(f"layer {layer} states must be 2-D")
+        if x.shape[0] != target.shape[0]:
+            raise ValueError(
+                f"layer {layer} has {x.shape[0]} samples but targets has {target.shape[0]}"
+            )
+        if np.ptp(target) == 0 or not np.isfinite(target).all() or not np.isfinite(x).all():
+            scores[int(layer)] = float("nan")
+            continue
+
+        folds = min(n_splits, x.shape[0])
+        splitter = KFold(n_splits=folds, shuffle=True, random_state=seed)
+        fold_scores: list[float] = []
+        for train_idx, test_idx in splitter.split(x):
+            scaler = StandardScaler()
+            x_train = scaler.fit_transform(x[train_idx])
+            x_test = scaler.transform(x[test_idx])
+            model = Ridge(alpha=alpha, solver="svd")
+            model.fit(x_train, target[train_idx])
+            fold_scores.append(float(r2_score(target[test_idx], model.predict(x_test))))
+        scores[int(layer)] = float(np.mean(fold_scores))
+
+    return scores
+
+
+def rank_confidence_layers(
+    states_by_layer: Mapping[int, np.ndarray | Sequence[Sequence[float]]],
+    targets: Sequence[float],
+    *,
+    alpha: float = 1.0,
+    n_splits: int = 5,
+    seed: int = 0,
+) -> list[LayerScore]:
+    """Rank layers by cross-validated confidence-readout R², descending."""
+    scores = ridge_r2_by_layer(
+        states_by_layer,
+        targets,
+        alpha=alpha,
+        n_splits=n_splits,
+        seed=seed,
+    )
+    ranked = [LayerScore(layer=layer, r2=score) for layer, score in scores.items()]
+    return sorted(
+        ranked,
+        key=lambda item: (np.isnan(item.r2), -(item.r2 if np.isfinite(item.r2) else -np.inf)),
+    )
+
+
 __all__ = [
     "ConfidenceSummary",
     "ConfidenceVectors",
+    "LayerScore",
     "build_confidence_vectors",
     "fit_temperature",
     "option_nll",
+    "rank_confidence_layers",
+    "ridge_r2_by_layer",
     "select_margin_trials",
     "softmax_option_probs",
     "summarize_confidence",
