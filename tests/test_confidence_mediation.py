@@ -271,6 +271,7 @@ def test_controls_reuse_same_direction_across_doses() -> None:
         decreaser=(1, 0),
         alphas=[0.5, 1.5],
         controls=["random", "norm"],
+        control_seeds=1,
     )
 
     conditions = experiment._conditions(
@@ -280,11 +281,63 @@ def test_controls_reuse_same_direction_across_doses() -> None:
         residual_norms={0: 10.0, 1: 100.0},
     )
     by_name = {condition.name: condition for condition in conditions}
-    for prefix in ["random_direction", "norm_matched"]:
+    for prefix in ["random_direction_s0", "norm_matched_s0"]:
         first = by_name[f"{prefix}_a0.5"]
         second = by_name[f"{prefix}_a1.5"]
         assert first.delta is not None and second.delta is not None
         np.testing.assert_allclose(first.delta / 0.5, second.delta / 1.5)
+
+
+def test_controls_only_excludes_treatment_arms() -> None:
+    backend = _ToyBackend()
+    vectors = ConfidenceVectors(
+        v_high=np.ones(8),
+        v_low=-np.ones(8),
+        raw_direction=np.ones(8),
+        residual_norm=10.0,
+        scale=0.03,
+    )
+    experiment = ConfidenceMediationExperiment(
+        increaser=(0, 0),
+        decreaser=(1, 0),
+        alphas=[0.5],
+        controls=["random", "norm"],
+        control_seeds=1,
+        controls_only=True,
+    )
+
+    conditions = experiment._conditions(backend, 0, vectors, residual_norms={0: 10.0, 1: 100.0})
+    names = {condition.name for condition in conditions}
+
+    assert not any(name.startswith("confidence_") for name in names)
+    assert not any(name.startswith("neuron_increaser") for name in names)
+    assert not any(name.startswith("neuron_decreaser") for name in names)
+    assert "random_direction_s0_a0.5" in names
+    assert "norm_matched_s0_a0.5" in names
+
+
+def test_neuron_controls_use_treatment_layers() -> None:
+    backend = _ToyBackend()
+    vectors = ConfidenceVectors(
+        v_high=np.ones(8),
+        v_low=-np.ones(8),
+        raw_direction=np.ones(8),
+        residual_norm=10.0,
+        scale=0.03,
+    )
+    experiment = ConfidenceMediationExperiment(
+        increaser=(0, 0),
+        decreaser=(1, 0),
+        alphas=[0.5],
+        controls=["neuron"],
+        neuron_control_seeds=1,
+    )
+
+    conditions = experiment._conditions(backend, 0, vectors, residual_norms={0: 10.0, 1: 100.0})
+    by_name = {condition.name: condition for condition in conditions}
+
+    assert by_name["neuron_random_L0_s0_a0.5"].layer == 0
+    assert by_name["neuron_random_L1_s0_a0.5"].layer == 1
 
 
 def test_hidden_size_reads_nested_text_config() -> None:

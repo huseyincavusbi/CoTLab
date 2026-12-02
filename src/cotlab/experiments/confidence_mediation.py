@@ -186,6 +186,10 @@ class ConfidenceMediationExperiment(BaseExperiment):
         shuffle_seed: int = 1042,
         max_samples: Optional[int] = None,
         controls: Optional[List[str]] = None,
+        control_seeds: int = 5,
+        neuron_control_seeds: int = 3,
+        orthogonalize_controls: bool = True,
+        controls_only: bool = False,
         output_path: Optional[str] = None,
         resume: bool = True,
         seed: int = 42,
@@ -217,6 +221,10 @@ class ConfidenceMediationExperiment(BaseExperiment):
         self.shuffle_seed = shuffle_seed
         self.max_samples = max_samples
         self.controls = controls if controls is not None else ["random", "norm"]
+        self.control_seeds = control_seeds
+        self.neuron_control_seeds = neuron_control_seeds
+        self.orthogonalize_controls = orthogonalize_controls
+        self.controls_only = controls_only
         self.output_path = output_path
         self.resume = resume
         self.seed = seed
@@ -420,70 +428,111 @@ class ConfidenceMediationExperiment(BaseExperiment):
         norm = vectors.residual_norm
         residual_norms = residual_norms or {}
         conditions = [Condition("baseline", "baseline", layer), Condition("no_op", "no_op", layer)]
-        for alpha in self.alphas:
-            conditions.append(
-                Condition(
-                    f"confidence_high_a{alpha:g}",
-                    "direction",
-                    layer,
-                    alpha=alpha,
-                    delta=alpha * vectors.v_high,
-                )
-            )
-            conditions.append(
-                Condition(
-                    f"confidence_low_a{alpha:g}",
-                    "direction",
-                    layer,
-                    alpha=alpha,
-                    delta=alpha * vectors.v_low,
-                )
-            )
-        for sign, neuron, label in (
-            (1, self.increaser, "increaser"),
-            (-1, self.decreaser, "decreaser"),
-        ):
+
+        def random_unit(seed: int, target_norm: float) -> np.ndarray:
+            rng = np.random.default_rng(self.seed + seed)
+            unit = rng.normal(size=vectors.v_high.shape[0])
+            if self.orthogonalize_controls:
+                ref = vectors.v_high
+                denom = float(np.dot(ref, ref))
+                if denom > 0:
+                    unit -= (float(np.dot(unit, ref)) / denom) * ref
+            norm_unit = float(np.linalg.norm(unit))
+            if norm_unit == 0:
+                raise ValueError("degenerate random control direction")
+            return unit * (target_norm / norm_unit)
+
+        if not self.controls_only:
             for alpha in self.alphas:
                 conditions.append(
-                    self._write_condition(
-                        backend,
-                        neuron[0],
-                        neuron[1],
-                        alpha,
-                        residual_norms.get(neuron[0], norm),
-                        sign,
-                        f"neuron_{label}_a{alpha:g}",
+                    Condition(
+                        f"confidence_high_a{alpha:g}",
+                        "direction",
+                        layer,
+                        alpha=alpha,
+                        delta=alpha * vectors.v_high,
                     )
                 )
+                conditions.append(
+                    Condition(
+                        f"confidence_low_a{alpha:g}",
+                        "direction",
+                        layer,
+                        alpha=alpha,
+                        delta=alpha * vectors.v_low,
+                    )
+                )
+            for sign, neuron, label in (
+                (1, self.increaser, "increaser"),
+                (-1, self.decreaser, "decreaser"),
+            ):
+                for alpha in self.alphas:
+                    conditions.append(
+                        self._write_condition(
+                            backend,
+                            neuron[0],
+                            neuron[1],
+                            alpha,
+                            residual_norms.get(neuron[0], norm),
+                            sign,
+                            f"neuron_{label}_a{alpha:g}",
+                        )
+                    )
+
         if "random" in self.controls:
-            rng = np.random.default_rng(self.seed)
-            unit = rng.normal(size=vectors.v_high.shape[0])
-            unit *= self.vector_scale * norm / np.linalg.norm(unit)
-            for alpha in self.alphas:
-                conditions.append(
-                    Condition(
-                        f"random_direction_a{alpha:g}",
-                        "direction",
-                        layer,
-                        alpha=alpha,
-                        delta=alpha * unit,
+            for seed in range(self.control_seeds):
+                unit = random_unit(1000 + seed, self.vector_scale * norm)
+                for alpha in self.alphas:
+                    conditions.append(
+                        Condition(
+                            f"random_direction_s{seed}_a{alpha:g}",
+                            "direction",
+                            layer,
+                            alpha=alpha,
+                            delta=alpha * unit,
+                        )
                     )
-                )
+
         if "norm" in self.controls:
-            rng = np.random.default_rng(self.seed + 1)
             target_norm = float(np.linalg.norm(vectors.v_high))
-            unit = rng.normal(size=vectors.v_high.shape[0])
-            unit *= target_norm / np.linalg.norm(unit)
-            for alpha in self.alphas:
-                conditions.append(
-                    Condition(
-                        f"norm_matched_a{alpha:g}",
-                        "direction",
-                        layer,
-                        alpha=alpha,
-                        delta=alpha * unit,
+            for seed in range(self.control_seeds):
+                unit = random_unit(2000 + seed, target_norm)
+                for alpha in self.alphas:
+                    conditions.append(
+                        Condition(
+                            f"norm_matched_s{seed}_a{alpha:g}",
+                            "direction",
+                            layer,
+                            alpha=alpha,
+                            delta=alpha * unit,
+                        )
                     )
-                )
+
+        if "neuron" in self.controls:
+            for target_layer, target_neuron in (self.increaser, self.decreaser):
+                block = backend.hook_manager.get_layer_module(target_layer)
+                down_proj = getattr(getattr(block, "mlp", None), "down_proj", None)
+                width = getattr(getattr(down_proj, "weight", None), "shape", None)
+                if width is None or len(width) != 2:
+                    continue
+                for seed in range(self.neuron_control_seeds):
+                    rng = np.random.default_rng(self.seed + 3000 + seed + target_layer)
+                    neuron = int(rng.integers(0, int(width[1])))
+                    if neuron == target_neuron:
+                        neuron = (neuron + 1) % int(width[1])
+                    for alpha in self.alphas:
+                        conditions.append(
+                            self._write_condition(
+                                backend,
+                                target_layer,
+                                neuron,
+                                alpha,
+                                residual_norms.get(target_layer, norm),
+                                1,
+                                f"neuron_random_L{target_layer}_s{seed}_a{alpha:g}",
+                            )
+                        )
+
         return conditions
 
     @contextmanager

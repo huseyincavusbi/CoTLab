@@ -59,8 +59,13 @@ must reproduce the baseline option logits exactly.
 | `confidence_low_a*` | `alpha * v_low` at the selected layer |
 | `neuron_increaser_a*` | H-Neuron write at its layer |
 | `neuron_decreaser_a*` | Decreaser write at its layer |
-| `random_direction_a*` | Norm-matched random direction |
-| `norm_matched_a*` | Alternative norm-matched direction |
+| `random_direction_s*_a*` | Seeded, orthogonalized random direction |
+| `norm_matched_s*_a*` | Alternative norm-matched direction |
+| `neuron_random_L*_s*_a*` | Random same-layer neuron write control |
+
+Random controls use several fixed directions (default 5), scaled by dose and
+orthogonalized to `v_high`. Neuron controls use random neurons at the same
+treatment layer, matched to the target injected norm.
 
 ## Output
 

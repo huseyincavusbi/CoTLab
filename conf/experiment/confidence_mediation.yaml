@@ -51,8 +51,13 @@ shuffle_seed: 1042
 # Smoke runs: cap the number of samples.
 max_samples: null
 
-# Controls: random direction and norm-matched direction.
-controls: [random, norm]
+# Controls: random direction, norm-matched direction, and random same-layer
+# neuron write vectors.
+controls: [random, norm, neuron]
+control_seeds: 5
+neuron_control_seeds: 3
+orthogonalize_controls: true
+controls_only: false
 
 # Per-prompt JSONL. Resume skips existing (sample_id, condition) rows.
 output_path: null
