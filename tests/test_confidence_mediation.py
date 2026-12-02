@@ -10,6 +10,7 @@ import torch.nn as nn
 from omegaconf import OmegaConf
 
 from cotlab.analysis.confidence import (
+    ConfidenceVectors,
     build_confidence_vectors,
     fit_temperature,
     option_nll,
@@ -224,6 +225,36 @@ def test_rank_confidence_layers_handles_constant_targets() -> None:
 def test_ridge_r2_rejects_sample_mismatch() -> None:
     with pytest.raises(ValueError, match="samples"):
         ridge_r2_by_layer({0: np.ones((4, 3))}, [1.0, 2.0, 3.0])
+
+
+def test_neuron_conditions_use_their_own_layer_norm() -> None:
+    backend = _ToyBackend()
+    vectors = ConfidenceVectors(
+        v_high=np.ones(8),
+        v_low=-np.ones(8),
+        raw_direction=np.ones(8),
+        residual_norm=10.0,
+        scale=0.03,
+    )
+    experiment = ConfidenceMediationExperiment(
+        increaser=(0, 0),
+        decreaser=(1, 0),
+        alphas=[1.0],
+        controls=[],
+    )
+
+    conditions = experiment._conditions(
+        backend,
+        0,
+        vectors,
+        residual_norms={0: 10.0, 1: 100.0},
+    )
+    by_name = {condition.name: condition for condition in conditions}
+    inc = by_name["neuron_increaser_a1"]
+    dec = by_name["neuron_decreaser_a1"]
+
+    assert inc.delta is not None and dec.delta is not None
+    assert np.linalg.norm(dec.delta) > 5 * np.linalg.norm(inc.delta)
 
 
 def test_hidden_size_reads_nested_text_config() -> None:

@@ -415,8 +415,10 @@ class ConfidenceMediationExperiment(BaseExperiment):
         backend: InferenceBackend,
         layer: int,
         vectors: ConfidenceVectors,
+        residual_norms: Optional[Dict[int, float]] = None,
     ) -> List[Condition]:
         norm = vectors.residual_norm
+        residual_norms = residual_norms or {}
         conditions = [Condition("baseline", "baseline", layer), Condition("no_op", "no_op", layer)]
         for alpha in self.alphas:
             conditions.append(
@@ -448,7 +450,7 @@ class ConfidenceMediationExperiment(BaseExperiment):
                         neuron[0],
                         neuron[1],
                         alpha,
-                        norm,
+                        residual_norms.get(neuron[0], norm),
                         sign,
                         f"neuron_{label}_a{alpha:g}",
                     )
@@ -706,7 +708,11 @@ class ConfidenceMediationExperiment(BaseExperiment):
             residual_norm=np.linalg.norm(selected_states, axis=1),
             scale=self.vector_scale,
         )
-        conditions = self._conditions(backend, selected, vectors)
+        residual_norms = {
+            layer: float(np.mean(np.linalg.norm(states, axis=1)))
+            for layer, states in state_matrix.items()
+        }
+        conditions = self._conditions(backend, selected, vectors, residual_norms)
 
         existing = self._existing_keys()
         rows: List[Dict[str, Any]] = []
@@ -754,11 +760,14 @@ class ConfidenceMediationExperiment(BaseExperiment):
             for row in no_op_rows
             if row["sample_id"] in baseline_by_id
         )
+        selected_r2 = next(item.r2 for item in ranking if item.layer == int(selected))
         metrics = {
             "n_vector_samples": len(prepared_vector),
             "n_eval_samples": len(prepared_eval),
             "selected_confidence_layer": int(selected),
-            "confidence_layer_r2": float(ranking[0].r2),
+            "confidence_layer_r2": float(selected_r2),
+            "best_readout_layer": int(ranking[0].layer),
+            "best_readout_r2": float(ranking[0].r2),
             "layer_ranking": [
                 {"layer": item.layer, "r2": None if np.isnan(item.r2) else float(item.r2)}
                 for item in ranking
