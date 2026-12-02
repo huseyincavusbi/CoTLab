@@ -636,15 +636,21 @@ class ConfidenceMediationExperiment(BaseExperiment):
         prepared_vector = self._prepare(backend, vector_samples)
         prepared_eval = self._prepare(backend, eval_samples)
         layers = self._all_layers(backend)
+        print(
+            f"[cm] vector={len(prepared_vector)} eval={len(prepared_eval)} layers={len(layers)}",
+            flush=True,
+        )
 
         states_by_layer: Dict[int, List[np.ndarray]] = {layer: [] for layer in layers}
         option_rows: List[np.ndarray] = []
-        for item in prepared_vector:
+        for idx, item in enumerate(prepared_vector, start=1):
             logits, states = self._capture(backend, item["input_ids"], layers)
             item["baseline_logits"] = logits[item["option_ids"]]
             option_rows.append(item["baseline_logits"])
             for layer in layers:
                 states_by_layer[layer].append(states[layer])
+            if idx % 50 == 0 or idx == len(prepared_vector):
+                print(f"[cm] vector capture {idx}/{len(prepared_vector)}", flush=True)
 
         temperature = (
             float(self.temperature)
@@ -660,8 +666,13 @@ class ConfidenceMediationExperiment(BaseExperiment):
             for row, item in zip(option_rows, prepared_vector)
         ]
         state_matrix = {layer: np.stack(rows, axis=0) for layer, rows in states_by_layer.items()}
+        print("[cm] fitting layer readouts", flush=True)
         ranking = rank_confidence_layers(state_matrix, targets, seed=self.seed)
         selected = self.confidence_layer if self.confidence_layer is not None else ranking[0].layer
+        print(
+            f"[cm] best layer {ranking[0].layer} r2={ranking[0].r2:.4f}; using layer {selected}",
+            flush=True,
+        )
         if selected not in state_matrix:
             raise ValueError(f"confidence layer {selected} was not captured")
         if self.confidence_layer is None and not np.isfinite(ranking[0].r2):
@@ -687,6 +698,7 @@ class ConfidenceMediationExperiment(BaseExperiment):
         )
         if len(high) < 2 or len(low) < 2:
             raise ValueError("not enough high/low-margin trials to build vectors")
+        print(f"[cm] high={len(high)} low={len(low)} trials", flush=True)
         selected_states = state_matrix[selected]
         vectors = build_confidence_vectors(
             selected_states[high],
@@ -705,7 +717,7 @@ class ConfidenceMediationExperiment(BaseExperiment):
             out = open(path, "a" if self.resume else "w")
 
         try:
-            for item in prepared_eval:
+            for eval_idx, item in enumerate(prepared_eval, start=1):
                 baseline = self._measure(backend, item, conditions[0], temperature)
                 baseline["argmax_flip"] = 0
                 baseline["delta_margin"] = 0.0
@@ -723,6 +735,11 @@ class ConfidenceMediationExperiment(BaseExperiment):
                     rows.append(row)
                     if out:
                         out.write(json.dumps(row) + "\n")
+                if eval_idx % 10 == 0 or eval_idx == len(prepared_eval):
+                    print(
+                        f"[cm] eval {eval_idx}/{len(prepared_eval)} rows={len(rows)}",
+                        flush=True,
+                    )
         finally:
             if out:
                 out.close()

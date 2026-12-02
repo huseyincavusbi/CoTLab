@@ -112,6 +112,29 @@ def test_select_margin_trials_is_balanced() -> None:
     assert low_counts[4] == 0
 
 
+def test_select_margin_trials_balances_unequal_tails() -> None:
+    # The top candidate pool is all option 0, so option balancing limits the
+    # high tail to one trial. The low pool contains other options and can
+    # fill three; the function must return equal-sized tails.
+    logits = np.zeros((12, 5), dtype=float)
+    logits[:9, 0] = np.linspace(9.0, 5.0, 9)
+    logits[9, 1] = 1.0
+    logits[10, 2] = 1.0
+    logits[11, 3] = 1.0
+    labels = np.zeros(12, dtype=int)
+    high, low = select_margin_trials(
+        logits,
+        labels,
+        abstain_index=4,
+        require_correct=False,
+        n_high=3,
+        n_low=3,
+        max_option_share=0.28,
+    )
+
+    assert len(high) == len(low) == 1
+
+
 def test_select_margin_trials_skips_wrong_and_abstained() -> None:
     logits = np.array(
         [

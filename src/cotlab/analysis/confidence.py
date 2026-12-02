@@ -270,7 +270,12 @@ def select_margin_trials(
                 break
         return chosen
 
-    return pick(high_order, n_high), pick(low_order, n_low)
+    high_selected = pick(high_order, n_high)
+    low_selected = pick(low_order, n_low)
+    # Balance the two tails. Option balancing can make one side short; the
+    # contrastive direction must use the same number of trials per tail.
+    n_selected = min(len(high_selected), len(low_selected))
+    return high_selected[:n_selected], low_selected[:n_selected]
 
 
 def build_confidence_vectors(
