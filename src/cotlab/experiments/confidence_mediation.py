@@ -457,9 +457,9 @@ class ConfidenceMediationExperiment(BaseExperiment):
                 )
         if "random" in self.controls:
             rng = np.random.default_rng(self.seed)
+            unit = rng.normal(size=vectors.v_high.shape[0])
+            unit *= self.vector_scale * norm / np.linalg.norm(unit)
             for alpha in self.alphas:
-                unit = rng.normal(size=vectors.v_high.shape[0])
-                unit *= self.vector_scale * norm / np.linalg.norm(unit)
                 conditions.append(
                     Condition(
                         f"random_direction_a{alpha:g}",
@@ -472,9 +472,9 @@ class ConfidenceMediationExperiment(BaseExperiment):
         if "norm" in self.controls:
             rng = np.random.default_rng(self.seed + 1)
             target_norm = float(np.linalg.norm(vectors.v_high))
+            unit = rng.normal(size=vectors.v_high.shape[0])
+            unit *= target_norm / np.linalg.norm(unit)
             for alpha in self.alphas:
-                unit = rng.normal(size=vectors.v_high.shape[0])
-                unit *= target_norm / np.linalg.norm(unit)
                 conditions.append(
                     Condition(
                         f"norm_matched_a{alpha:g}",

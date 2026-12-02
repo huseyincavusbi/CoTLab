@@ -257,6 +257,36 @@ def test_neuron_conditions_use_their_own_layer_norm() -> None:
     assert np.linalg.norm(dec.delta) > 5 * np.linalg.norm(inc.delta)
 
 
+def test_controls_reuse_same_direction_across_doses() -> None:
+    backend = _ToyBackend()
+    vectors = ConfidenceVectors(
+        v_high=np.ones(8),
+        v_low=-np.ones(8),
+        raw_direction=np.ones(8),
+        residual_norm=10.0,
+        scale=0.03,
+    )
+    experiment = ConfidenceMediationExperiment(
+        increaser=(0, 0),
+        decreaser=(1, 0),
+        alphas=[0.5, 1.5],
+        controls=["random", "norm"],
+    )
+
+    conditions = experiment._conditions(
+        backend,
+        0,
+        vectors,
+        residual_norms={0: 10.0, 1: 100.0},
+    )
+    by_name = {condition.name: condition for condition in conditions}
+    for prefix in ["random_direction", "norm_matched"]:
+        first = by_name[f"{prefix}_a0.5"]
+        second = by_name[f"{prefix}_a1.5"]
+        assert first.delta is not None and second.delta is not None
+        np.testing.assert_allclose(first.delta / 0.5, second.delta / 1.5)
+
+
 def test_hidden_size_reads_nested_text_config() -> None:
     model = SimpleNamespace(config=SimpleNamespace(text_config=SimpleNamespace(hidden_size=2560)))
     assert _hidden_size(model) == 2560
