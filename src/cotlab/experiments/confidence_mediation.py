@@ -196,6 +196,7 @@ class ConfidenceMediationExperiment(BaseExperiment):
         max_vector_samples: Optional[int] = None,
         increaser: Tuple[int, int] = (25, 3877),
         decreaser: Tuple[int, int] = (14, 1027),
+        include_neurons: bool = True,
         alphas: Optional[List[float]] = None,
         confidence_layer: Optional[int] = None,
         candidate_layers: Optional[List[int]] = None,
@@ -232,6 +233,7 @@ class ConfidenceMediationExperiment(BaseExperiment):
             raise ValueError("vector_fraction must be in (0, 1)")
         self.increaser = increaser
         self.decreaser = decreaser
+        self.include_neurons = include_neurons
         self.alphas = list(alphas) if alphas is not None else [0.0, 0.5, 1.5, 2.0]
         self.confidence_layer = confidence_layer
         self.candidate_layers = candidate_layers
@@ -491,22 +493,23 @@ class ConfidenceMediationExperiment(BaseExperiment):
                         delta=alpha * vectors.v_low,
                     )
                 )
-            for sign, neuron, label in (
-                (1, self.increaser, "increaser"),
-                (-1, self.decreaser, "decreaser"),
-            ):
-                for alpha in self.alphas:
-                    conditions.append(
-                        self._write_condition(
-                            backend,
-                            neuron[0],
-                            neuron[1],
-                            alpha,
-                            residual_norms.get(neuron[0], norm),
-                            sign,
-                            f"neuron_{label}_a{alpha:g}",
+            if self.include_neurons:
+                for sign, neuron, label in (
+                    (1, self.increaser, "increaser"),
+                    (-1, self.decreaser, "decreaser"),
+                ):
+                    for alpha in self.alphas:
+                        conditions.append(
+                            self._write_condition(
+                                backend,
+                                neuron[0],
+                                neuron[1],
+                                alpha,
+                                residual_norms.get(neuron[0], norm),
+                                sign,
+                                f"neuron_{label}_a{alpha:g}",
+                            )
                         )
-                    )
 
         if "random" in self.controls:
             for seed in range(self.control_seeds):
@@ -537,7 +540,7 @@ class ConfidenceMediationExperiment(BaseExperiment):
                         )
                     )
 
-        if "neuron" in self.controls:
+        if "neuron" in self.controls and self.include_neurons:
             for target_layer, target_neuron in (self.increaser, self.decreaser):
                 block = backend.hook_manager.get_layer_module(target_layer)
                 down_proj = getattr(getattr(block, "mlp", None), "down_proj", None)
@@ -866,7 +869,10 @@ class ConfidenceMediationExperiment(BaseExperiment):
             metadata={
                 "description": self.description,
                 "output_path": self.output_path,
-                "increaser": list(self.increaser),
-                "decreaser": list(self.decreaser),
+                "increaser": list(self.increaser) if self.include_neurons else None,
+                "decreaser": list(self.decreaser) if self.include_neurons else None,
+                "include_neurons": self.include_neurons,
+                "use_chat_template": self.use_chat_template,
+                "include_abstain": self.include_abstain,
             },
         )

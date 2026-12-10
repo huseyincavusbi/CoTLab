@@ -317,6 +317,37 @@ def test_controls_only_excludes_treatment_arms() -> None:
     assert "norm_matched_s0_a0.5" in names
 
 
+def test_include_neurons_false_excludes_neuron_arms_and_controls() -> None:
+    backend = _ToyBackend()
+    vectors = ConfidenceVectors(
+        v_high=np.ones(8),
+        v_low=-np.ones(8),
+        raw_direction=np.ones(8),
+        residual_norm=10.0,
+        scale=0.03,
+    )
+    experiment = ConfidenceMediationExperiment(
+        increaser=(0, 0),
+        decreaser=(1, 0),
+        include_neurons=False,
+        alphas=[0.5],
+        controls=["random", "norm", "neuron"],
+        control_seeds=1,
+        neuron_control_seeds=1,
+    )
+
+    conditions = experiment._conditions(backend, 0, vectors, residual_norms={0: 10.0, 1: 100.0})
+    names = {condition.name for condition in conditions}
+
+    assert "confidence_high_a0.5" in names
+    assert "confidence_low_a0.5" in names
+    assert "random_direction_s0_a0.5" in names
+    assert "norm_matched_s0_a0.5" in names
+    assert not any(name.startswith("neuron_increaser") for name in names)
+    assert not any(name.startswith("neuron_decreaser") for name in names)
+    assert not any(name.startswith("neuron_random") for name in names)
+
+
 def test_neuron_controls_use_treatment_layers() -> None:
     backend = _ToyBackend()
     vectors = ConfidenceVectors(
