@@ -92,6 +92,31 @@ def _mcq_prompt(question: str, options: Sequence[str], include_abstain: bool) ->
     return "\n".join(lines)
 
 
+def _chat_mcq_prompt(tokenizer: Any, prompt: str) -> str:
+    """Wrap the MCQ prompt in the model chat template with thinking disabled.
+
+    Chat-tuned E4B models degenerate on the raw "Answer:" prompt, so the
+    generation prompt must come from the tokenizer template. The trailing
+    "Answer:" cue is removed; ``add_generation_prompt=True`` supplies the
+    assistant turn.
+    """
+    content = prompt.rsplit("Answer:", 1)[0].rstrip()
+    messages = [{"role": "user", "content": content}]
+    try:
+        return tokenizer.apply_chat_template(
+            messages,
+            tokenize=False,
+            add_generation_prompt=True,
+            enable_thinking=False,
+        )
+    except TypeError:
+        return tokenizer.apply_chat_template(
+            messages,
+            tokenize=False,
+            add_generation_prompt=True,
+        )
+
+
 def _option_token_id(tokenizer: Any, number: int) -> int:
     text = str(number)
     for variant in (f" {text}", text):
@@ -182,6 +207,7 @@ class ConfidenceMediationExperiment(BaseExperiment):
         vector_scale: float = 0.03,
         temperature: Optional[float] = 1.0,
         include_abstain: bool = True,
+        use_chat_template: bool = False,
         shuffle_options: bool = True,
         shuffle_seed: int = 1042,
         max_samples: Optional[int] = None,
@@ -217,6 +243,7 @@ class ConfidenceMediationExperiment(BaseExperiment):
         self.vector_scale = vector_scale
         self.temperature = temperature
         self.include_abstain = include_abstain
+        self.use_chat_template = use_chat_template
         self.shuffle_options = shuffle_options
         self.shuffle_seed = shuffle_seed
         self.max_samples = max_samples
@@ -308,6 +335,8 @@ class ConfidenceMediationExperiment(BaseExperiment):
                 options = [options[i] for i in order]
                 label = order.index(label)
             prompt = _mcq_prompt(question, options, self.include_abstain)
+            if self.use_chat_template and getattr(backend.tokenizer, "chat_template", None):
+                prompt = _chat_mcq_prompt(backend.tokenizer, prompt)
             ids = backend.tokenizer(prompt, return_tensors=None)["input_ids"]
             if isinstance(ids, torch.Tensor):
                 ids = ids.tolist()

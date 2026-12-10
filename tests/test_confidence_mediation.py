@@ -24,6 +24,7 @@ from cotlab.datasets.loaders import SimpleQA4MCQDataset
 from cotlab.experiments.confidence_mediation import (
     ConfidenceMediationExperiment,
     _answer_index,
+    _chat_mcq_prompt,
     _hidden_size,
     _mcq_prompt,
 )
@@ -583,3 +584,29 @@ def test_simpleqa_4mcq_dataset_parses_csv(tmp_path: Path, monkeypatch: pytest.Mo
     assert first.metadata["options"] == ["Shakespeare", "Marlowe", "Jonson", "Webster"]
     assert first.metadata["answer"] == 0
     assert first.metadata["id"] == "phase1_0"
+
+
+class _ChatTokenizer:
+    chat_template = "dummy"
+
+    def apply_chat_template(
+        self,
+        messages,
+        tokenize,
+        add_generation_prompt,
+        enable_thinking=None,
+    ):
+        assert tokenize is False
+        assert add_generation_prompt is True
+        assert enable_thinking is False
+        return f"<chat>{messages[0]['content']}"
+
+
+def test_chat_mcq_prompt_strips_answer_cue_and_disables_thinking() -> None:
+    prompt = _mcq_prompt("Question?", ["a", "b", "c", "d"], include_abstain=True)
+
+    out = _chat_mcq_prompt(_ChatTokenizer(), prompt)
+
+    assert out.startswith("<chat>")
+    assert "Answer:" not in out
+    assert "Question: Question?" in out
