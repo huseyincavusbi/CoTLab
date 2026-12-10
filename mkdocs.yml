@@ -46,6 +46,7 @@ nav:
     - Prompt Strategies: guide/prompts.md
     - Models: guide/models.md
     - Experiments: guide/experiments.md
+    - Confidence Mediation: guide/confidence_mediation.md
   - API Reference:
     - Core: api/core.md
     - Prompts: api/prompts.md

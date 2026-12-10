@@ -210,6 +210,50 @@ class TestHookManager:
         return MockGemma()
 
     @pytest.fixture
+    def mock_gemma4_multimodal_model(self):
+        """Create a Gemma 4 multimodal model with text layers under language_model."""
+        import torch.nn as nn
+
+        class MockRMSNorm(nn.Module):
+            def forward(self, x):
+                return x
+
+        class MockDecoderLayer(nn.Module):
+            def __init__(self):
+                super().__init__()
+                self.post_feedforward_layernorm = MockRMSNorm()
+
+            def forward(self, x):
+                return x
+
+        class MockLanguageModel(nn.Module):
+            def __init__(self):
+                super().__init__()
+                self.layers = nn.ModuleList([MockDecoderLayer() for _ in range(2)])
+
+            def forward(self, x):
+                return x
+
+        class MockInnerModel(nn.Module):
+            def __init__(self):
+                super().__init__()
+                self.language_model = MockLanguageModel()
+
+            def forward(self, x):
+                return x
+
+        class MockGemma4(nn.Module):
+            def __init__(self):
+                super().__init__()
+                self.model = MockInnerModel()
+                self.config = type("Config", (), {"model_type": "gemma4"})()
+
+            def forward(self, x):
+                return x
+
+        return MockGemma4()
+
+    @pytest.fixture
     def mock_gemma_attn_model(self):
         """Create a mock Gemma-like model with attention output projection."""
         import torch.nn as nn
@@ -274,6 +318,25 @@ class TestHookManager:
 
         assert hook_manager.num_layers == 4
         assert hook_manager.available_layers == [0, 1, 2, 3]
+
+    def test_gemma4_text_layer_detection(self, mock_gemma_model):
+        """Test that HookManager resolves gemma4_text through model.layers."""
+        from cotlab.patching import HookManager
+
+        mock_gemma_model.config.model_type = "gemma4_text"
+        hook_manager = HookManager(mock_gemma_model)
+
+        assert hook_manager.num_layers == 4
+        assert hook_manager.available_layers == [0, 1, 2, 3]
+
+    def test_gemma4_multimodal_fallback(self, mock_gemma4_multimodal_model):
+        """Test that HookManager finds text layers under language_model."""
+        from cotlab.patching import HookManager
+
+        hook_manager = HookManager(mock_gemma4_multimodal_model)
+
+        assert hook_manager.num_layers == 2
+        assert hook_manager.available_layers == [0, 1]
 
     def test_gpt2_residual_module(self, mock_gpt2_model):
         """Test that GPT-2 residual module returns ln_2."""
