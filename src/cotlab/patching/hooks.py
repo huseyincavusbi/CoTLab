@@ -43,6 +43,8 @@ class HookManager:
         "gemma2": "model.layers",
         "gemma3": "model.layers",
         "gemma3_text": "model.layers",
+        "gemma4": "model.layers",
+        "gemma4_text": "model.layers",
         # Mistral / Ministral (reasoning models)
         "mistral": "model.layers",
         # Qwen (DeepSeek-R1 distilled)
@@ -64,6 +66,8 @@ class HookManager:
         "gemma2": "post_feedforward_layernorm",
         "gemma3": "post_feedforward_layernorm",
         "gemma3_text": "post_feedforward_layernorm",
+        "gemma4": "post_feedforward_layernorm",
+        "gemma4_text": "post_feedforward_layernorm",
         # Mistral / Qwen / Olmo / Llama: hook post_attention_layernorm
         "mistral": "post_attention_layernorm",
         "qwen2": "post_attention_layernorm",
@@ -81,6 +85,8 @@ class HookManager:
         "gemma2": "mlp.down_proj",
         "gemma3": "mlp.down_proj",
         "gemma3_text": "mlp.down_proj",
+        "gemma4": "mlp.down_proj",
+        "gemma4_text": "mlp.down_proj",
         "mistral": "mlp.down_proj",
         "qwen2": "mlp.down_proj",
         "olmo": "mlp.down_proj",
@@ -97,6 +103,8 @@ class HookManager:
         "gemma2": "self_attn.o_proj",
         "gemma3": "self_attn.o_proj",
         "gemma3_text": "self_attn.o_proj",
+        "gemma4": "self_attn.o_proj",
+        "gemma4_text": "self_attn.o_proj",
         # Mistral / Qwen / Olmo / Llama: self_attn.o_proj
         "mistral": "self_attn.o_proj",
         "qwen2": "self_attn.o_proj",
@@ -124,6 +132,13 @@ class HookManager:
             if layers:
                 return layers
             # If known path fails (e.g., multimodal model), try auto-detect
+
+        # Gemma 4 multimodal wraps the text stack under language_model
+        if model_type in ("gemma4", "gemma4_text"):
+            for fallback in ("model.language_model.layers", "model.model.language_model.layers"):
+                layers = self._get_layers_from_path(fallback)
+                if layers:
+                    return layers
 
         # Fallback: auto-detect using regex
         return self._auto_detect_layers()
