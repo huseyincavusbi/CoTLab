@@ -1,0 +1,5 @@
+# Calibration and confidence-vector construction split.
+_target_: cotlab.datasets.loaders.SimpleQA4MCQDataset
+
+name: simpleqa_4mcq_phase0
+split: phase0

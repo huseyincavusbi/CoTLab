@@ -1023,6 +1023,82 @@ class MMLUMedicalDataset(BaseDataset):
         ]
 
 
+@Registry.register_dataset("simpleqa_4mcq")
+class SimpleQA4MCQDataset(JSONDataset):
+    """Kumaran et al. SimpleQA 4-way MCQ release (CC-BY-4.0).
+
+    Two disjoint question sets are available:
+
+    - ``phase0``: calibration and confidence-vector construction.
+    - ``phase1``: held-out evaluation.
+
+    Each row has ``question`` and ``choice_1``..``choice_4``; ``choice_1`` is
+    the correct option.
+    """
+
+    REPO_ID = "huseyincavus/simpleqa-4mcq"
+
+    def __init__(
+        self,
+        name: str = "simpleqa_4mcq",
+        split: str = "phase1",
+        repo_id: Optional[str] = None,
+        **kwargs,
+    ):
+        if split not in ("phase0", "phase1"):
+            raise ValueError("split must be 'phase0' or 'phase1'")
+        self.split = split
+        self.repo_id = repo_id or self.REPO_ID
+        super().__init__(name, f"{split}_questions.csv", **kwargs)
+
+    def _resolve_path_from_registry(self, name: str, default_path: str) -> Path:
+        from huggingface_hub import hf_hub_download
+
+        return Path(
+            hf_hub_download(
+                repo_id=self.repo_id,
+                filename=f"{self.split}_questions.csv",
+                repo_type="dataset",
+            )
+        )
+
+    def _parse_item(self, idx: int, item: Dict[str, Any]) -> Sample:
+        options = item.get("options") or [item.get(f"choice_{i}") for i in range(1, 5)]
+        question = item.get("question", "")
+        return Sample(
+            idx=idx,
+            text=question,
+            label="A",
+            metadata={
+                "id": f"{self.split}_{idx}",
+                "question": question,
+                "options": list(options),
+                "answer": 0,
+                "split": self.split,
+            },
+        )
+
+    def _parse_csv_row(self, idx: int, row: Dict[str, str]) -> Sample:
+        options = [row.get(f"choice_{i}", "") for i in range(1, 5)]
+        question = row.get("question", "")
+        return Sample(
+            idx=idx,
+            text=question,
+            label="A",
+            metadata={
+                "id": f"{self.split}_{idx}",
+                "question": question,
+                "options": options,
+                "answer": 0,
+                "answer_text": options[0],
+                "split": self.split,
+            },
+        )
+
+    def get_compatible_prompts(self) -> list[str]:
+        return ["mcq"]
+
+
 @Registry.register_dataset("m_arc")
 class MARCDataset(BaseDataset):
     """M-ARC benchmark.

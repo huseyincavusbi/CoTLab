@@ -1,0 +1,66 @@
+# Confidence Mediation — does an H-Neuron act through confidence or directly?
+_target_: cotlab.experiments.ConfidenceMediationExperiment
+
+name: confidence_mediation
+description: "Confidence-direction and H-Neuron interventions for causal mediation"
+
+# Provide a list of dicts: {id, question, options: [...], answer: index-or-text}.
+# When null, the composed dataset is iterated (samples must expose options).
+# These are the held-out evaluation samples.
+samples: null
+
+# Separate prompt set for temperature fitting, layer screening, and vector
+# construction. Keep this disjoint from `samples`. When null, `samples` is
+# split deterministically by `vector_fraction`.
+vector_samples: null
+vector_fraction: 0.25
+max_vector_samples: null
+
+# H-Neuron coordinates.
+increaser: [25, 3877]
+decreaser: [14, 1027]
+
+# Steering doses. The confidence direction is pre-scaled to 3% residual norm;
+# H-Neuron writes are scaled to the same residual norm.
+alphas: [0.0, 0.5, 1.5, 2.0]
+
+# null = screen all layers by cross-validated AC-probe R2 and pick the best.
+# Set an integer to force a layer and skip selection.
+confidence_layer: null
+candidate_layers: null
+screen_layers: true
+# Refuse to auto-select a layer whose confidence readout is not positive.
+min_layer_r2: 0.0
+
+# High/low-margin trial selection.
+n_high: 25
+n_low: 25
+max_option_share: 0.28
+# Keep only correct, non-abstained trials. Set false only for pipeline smoke tests
+# on models that are too small to follow the prompt.
+require_correct: true
+
+# Vector scale and confidence readout.
+vector_scale: 0.03
+temperature: 1.0
+include_abstain: true
+# Match the reference protocol: numbered options and deterministic shuffling.
+shuffle_options: true
+shuffle_seed: 1042
+
+# Smoke runs: cap the number of samples.
+max_samples: null
+
+# Controls: random direction, norm-matched direction, and random same-layer
+# neuron write vectors.
+controls: [random, norm, neuron]
+control_seeds: 5
+neuron_control_seeds: 3
+orthogonalize_controls: true
+controls_only: false
+
+# Per-prompt JSONL. Resume skips existing (sample_id, condition) rows.
+output_path: null
+resume: true
+
+seed: 42

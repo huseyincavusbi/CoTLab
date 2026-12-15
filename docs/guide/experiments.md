@@ -19,6 +19,7 @@
 | `entropy_neuron_overlap` | Weight analysis | Norm-based overlap between high-norm neurons and H-Neurons |
 | `confidence_regulation` | Entropy/frequency-neuron recipe | Two neuron families in one experiment: entropy (norm/LogitVar/null-space ρ, frozen-scale mediation) and token-frequency (v_freq cosine, component-restoration mediation); Jaccard vs probe sets; `descriptor: propagated` scores mid-layer writes by their effective null-space fraction after propagation to the final residual (reduces to static ρ at the final layer); `induction` mode replicates the Sec. 6 hedging case study on repeated sequences (Stolfo et al., NeurIPS 2024) |
 | `probe_confidence` | Probe diagnostics | Correlate probe scores with model output entropy per sample; Spearman/AUROC with length control — is the probe detecting behavior or just low confidence? |
+| `confidence_mediation` | Activation steering + mediation | Confidence-direction and H-Neuron interventions; layer screening by AC-probe R²; per-prompt JSONL for causal mediation |
 
 ## Propagated descriptor (`confidence_regulation`)
 

@@ -1,0 +1,5 @@
+# Held-out evaluation split.
+_target_: cotlab.datasets.loaders.SimpleQA4MCQDataset
+
+name: simpleqa_4mcq_phase1
+split: phase1

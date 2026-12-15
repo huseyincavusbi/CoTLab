@@ -6,6 +6,7 @@ from .attention_analysis import AttentionAnalysisExperiment
 from .classification import ClassificationExperiment
 from .composite_shift_detector import CompositeShiftDetectorExperiment
 from .confabulation_analysis import ConfabulationAnalysisExperiment
+from .confidence_mediation import ConfidenceMediationExperiment
 from .confidence_regulation import ConfidenceRegulationExperiment
 from .cot_ablation import CoTAblationExperiment
 from .cot_faithfulness import CoTFaithfulnessExperiment
@@ -34,6 +35,7 @@ __all__ = [
     "SAEFeatureNeuronOverlapExperiment",
     "SafetyNeuronsExperiment",
     "CompositeShiftDetectorExperiment",
+    "ConfidenceMediationExperiment",
     "ConfidenceRegulationExperiment",
     "CoTAblationExperiment",
     "CoTFaithfulnessExperiment",
